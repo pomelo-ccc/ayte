@@ -8,13 +8,22 @@ import '../l10n/l10n.dart';
 import 'model_provider.dart';
 import 'model_providers.dart';
 
-const _agyFlashRef = '@$antigravityBuiltinProviderId/gemini-3.8-flash';
-const _agyFlashLegacyRef =
+const _agyHydrogenRef = '@$antigravityBuiltinProviderId/gemini-4-hydrogen';
+const _agyHydrogenLegacyRef =
+    '@$antigravityBuiltinProviderId/gemini-4-hydrogen-low';
+const _agyFlashLegacyRef = '@$antigravityBuiltinProviderId/gemini-3.8-flash';
+const _agyFlashLowLegacyRef =
     '@$antigravityBuiltinProviderId/gemini-3.8-flash-low';
 
+bool _isAgyAuxiliaryRef(String? ref) =>
+    ref == _agyHydrogenRef ||
+    ref == _agyHydrogenLegacyRef ||
+    ref == _agyFlashLegacyRef ||
+    ref == _agyFlashLowLegacyRef;
+
 /// The choices of an auxiliary model, as Settings → Models gives them:
-/// [autoLabel] first (automatic: [auto]), Antigravity CLI Flash when offered,
-/// then each custom provider's models; [current] checked.
+/// [autoLabel] first (automatic: [auto]), Antigravity CLI fast model when
+/// offered, then each custom provider's models; [current] checked.
 List<IdeMenuEntry> auxiliaryModelEntries(
   AppLocalizations l10n,
   ModelProviders providers, {
@@ -22,35 +31,39 @@ List<IdeMenuEntry> auxiliaryModelEntries(
   required ValueChanged<String?> onPick,
   String? auto,
   String? autoLabel,
-}) => [
-  IdeMenuAction(
-    autoLabel ?? l10n.modelsAuxiliaryAuto,
-    checked:
-        current == auto ||
-        (current == builtinProviderId && !providers.builtinAvailable),
-    onSelected: () => onPick(auto),
-  ),
-  const IdeMenuSeparator(),
-  if (providers.antigravityOffered)
+}) {
+  final fast = AntigravityModels.preferredFastModel;
+  final fastRef = modelRef(antigravityBuiltinProviderId, fast.id);
+  return [
     IdeMenuAction(
-      'Antigravity CLI · Gemini 3.8 Flash',
-      checked: current == _agyFlashRef || current == _agyFlashLegacyRef,
-      onSelected: () => onPick(_agyFlashRef),
+      autoLabel ?? l10n.modelsAuxiliaryAuto,
+      checked:
+          current == auto ||
+          (current == builtinProviderId && !providers.builtinAvailable),
+      onSelected: () => onPick(auto),
     ),
-  for (final provider in providers.enabled)
-    IdeMenuAction(
-      provider.name,
-      checked: parseModelRef(current)?.provider == provider.id,
-      submenu: [
-        for (final model in provider.enabledModels)
-          IdeMenuAction(
-            provider.labelOf(model),
-            checked: current == modelRef(provider.id, model.id),
-            onSelected: () => onPick(modelRef(provider.id, model.id)),
-          ),
-      ],
-    ),
-];
+    const IdeMenuSeparator(),
+    if (providers.antigravityOffered)
+      IdeMenuAction(
+        'Antigravity CLI · ${fast.label}',
+        checked: current == fastRef || _isAgyAuxiliaryRef(current),
+        onSelected: () => onPick(fastRef),
+      ),
+    for (final provider in providers.enabled)
+      IdeMenuAction(
+        provider.name,
+        checked: parseModelRef(current)?.provider == provider.id,
+        submenu: [
+          for (final model in provider.enabledModels)
+            IdeMenuAction(
+              provider.labelOf(model),
+              checked: current == modelRef(provider.id, model.id),
+              onSelected: () => onPick(modelRef(provider.id, model.id)),
+            ),
+        ],
+      ),
+  ];
+}
 
 /// [ModelProviders.actionsModel] by name, as its menu shows it; null while
 /// none is picked.
@@ -59,8 +72,8 @@ String? actionsModelName(AppLocalizations l10n, ModelProviders providers) {
   return switch (value) {
     null => null,
     ModelProviders.followAuxiliary => l10n.aiModelAuxiliary,
-    _agyFlashRef || _agyFlashLegacyRef =>
-      'Antigravity CLI · Gemini 3.8 Flash',
+    final String ref when _isAgyAuxiliaryRef(ref) =>
+      'Antigravity CLI · ${AntigravityModels.resolveFastModel(ref).model.label}',
     builtinProviderId => l10n.aiModelAuxiliary,
     _ => switch (providers.resolve(value)) {
       (final provider, final model) =>

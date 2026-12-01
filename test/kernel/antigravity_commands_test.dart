@@ -84,6 +84,20 @@ void main() {
           p.join(home, '.gemini', 'config', 'skills', 'notes', 'SKILL.md'),
           '---\nname: notes\ndescription: Capture engineering notes\n---\n',
         );
+        // agy 1.5.16+: cross-tool user-global skills under ~/.agents/skills,
+        // with ~/.gemini/config/skills taking precedence on name collisions.
+        writeFile(
+          p.join(home, '.gemini', 'config', 'skills', 'shared-skill', 'SKILL.md'),
+          '---\nname: shared-skill\ndescription: Gemini global wins\n---\n',
+        );
+        writeFile(
+          p.join(home, '.agents', 'skills', 'shared-skill', 'SKILL.md'),
+          '---\nname: shared-skill\ndescription: Agents global shadowed\n---\n',
+        );
+        writeFile(
+          p.join(home, '.agents', 'skills', 'cross-tool', 'SKILL.md'),
+          '---\nname: cross-tool\ndescription: Cross-tool agent skill\n---\n',
+        );
 
         // Enabled plugin + disabled plugin (via both plugins.<name>.enabled=false and disabledPlugins)
         writeFile(
@@ -162,6 +176,8 @@ void main() {
           'schedule',
           'browser',
           'learn',
+          'agy-customizations',
+          'antigravity-guide',
         ]) {
           expect(byName[builtin]?['builtin'], isTrue);
           expect(byName[builtin]?['category'], 'builtin');
@@ -174,9 +190,13 @@ void main() {
         expect(byName['code-review']?['category'], 'project');
         expect(byName['code-review']?['description'], 'Project review override');
 
-        // User globals discovered & disabledSkills respected
+        // User globals discovered (including ~/.agents/skills) & disabledSkills respected
         expect(byName['daily']?['category'], 'user');
         expect(byName['sync']?['category'], 'user');
+        expect(byName['shared-skill']?['category'], 'user');
+        expect(byName['shared-skill']?['description'], 'Gemini global wins');
+        expect(byName['cross-tool']?['category'], 'user');
+        expect(byName['cross-tool']?['description'], 'Cross-tool agent skill');
         expect(byName.containsKey('notes'), isFalse);
 
         // Enabled plugin included, disabled plugins excluded

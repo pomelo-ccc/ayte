@@ -1774,11 +1774,11 @@ class AntigravityTransport implements ClaudeCodeTransport {
   }) {
     final info = AntigravityModels.of(model);
     final defaultTokens = info?.defaultContext ?? 256000;
-    final passWindow =
-        (info?.supportsPresetContextWindow ?? false) ||
-        maxContextTokens > defaultTokens;
+    final supportsPreset = info?.supportsPresetContextWindow ?? false;
+    final passWindow = supportsPreset || maxContextTokens > defaultTokens;
     final presetWindow = passWindow
-        ? AntigravityModels.presetContextWindowName(maxContextTokens)
+        ? (AntigravityModels.presetContextWindowName(maxContextTokens) ??
+              (supportsPreset && maxContextTokens > 900000 ? '900K' : null))
         : null;
 
     final mergedSettings = <String, Object?>{
@@ -1834,13 +1834,11 @@ class AntigravityTransport implements ClaudeCodeTransport {
 
   /// Builds child process environment for `agy`.
   ///
-  /// In `agy` v1.5.10, `store.(*Store).ContextWindow()` gates on
-  /// `backend.ContextWindowSelectable` (`["Gemini 4 Argon"]`), and its
-  /// `featureProvider` check before `ContextWindowChoice()` (`--settings`) is
-  /// dead-code eliminated in CLI mode, whereas `AGY_CLI_AUTO_COMPACT_OVERRIDE`
-  /// runs right before it and sets `CheckpointConfig.MaxTokenLimit` (`512000`
-  /// or `900000`) directly on Cortex — matching Antigravity IDE's `GRa` map
-  /// (`{"256K": undefined, "512K": 512000, "900K": 900000}`).
+  /// Since `agy` v1.5.15+, `AGY_CLI_AUTO_COMPACT_OVERRIDE` applies across all
+  /// eligible models (accepting token counts, `K`/`M` shorthands, or `%` up to
+  /// each model's usable context ceiling) and overrides `CheckpointConfig`'s
+  /// auto-compaction threshold directly, while clearing any inherited override
+  /// when using the model's default context window (`256K` / `128K`).
   static Map<String, String> buildProcessEnvironment({
     required Map<String, String> baseEnvironment,
     required String model,
@@ -1850,7 +1848,7 @@ class AntigravityTransport implements ClaudeCodeTransport {
       ..remove('AGY_CLI_AUTO_COMPACT_OVERRIDE');
     final info = AntigravityModels.of(model);
     final defaultTokens = info?.defaultContext ?? 256000;
-    if (maxContextTokens > defaultTokens) {
+    if (maxContextTokens > 0 && maxContextTokens != defaultTokens) {
       env['AGY_CLI_AUTO_COMPACT_OVERRIDE'] = '$maxContextTokens';
     }
     return env;
@@ -3241,6 +3239,37 @@ class AntigravityTransport implements ClaudeCodeTransport {
           structuredResult: null,
         );
 
+      case 'update_steps':
+        final rawSteps = params['steps'];
+        final todos = <Map<String, Object?>>[];
+        if (rawSteps is List) {
+          for (final rawStep in rawSteps) {
+            if (rawStep is! Map) continue;
+            final title = '${rawStep['title'] ?? ''}'.trim();
+            if (title.isEmpty) continue;
+            final rawStatus = '${rawStep['status'] ?? 'pending'}'
+                .trim()
+                .toLowerCase();
+            final (content, status) = switch (rawStatus) {
+              'done' || 'completed' => (title, 'completed'),
+              'in_progress' => (title, 'in_progress'),
+              'skipped' => ('$title (skipped)', 'completed'),
+              'failed' => ('$title (failed)', 'pending'),
+              _ => (title, 'pending'),
+            };
+            todos.add({
+              'content': content,
+              'status': status,
+              'activeForm': title,
+            });
+          }
+        }
+        return (
+          name: 'TodoWrite',
+          input: {'todos': todos},
+          structuredResult: null,
+        );
+
       case 'invoke_subagent' || 'browser_subagent':
         final desc = str('Role') ?? str('TaskName') ?? rawName;
         final subType = str('TypeName') ?? rawName;
@@ -4409,7 +4438,7 @@ String? syncAntigravityTranscriptIfNeeded({
   required String cwd,
   required String sessionId,
   AgentPaths? paths,
-  String model = 'gemini-3.8-flash-high',
+  String model = 'gemini-4-hydrogen',
 }) {
   if (sessionId.isEmpty) return null;
   final resolvedPaths = paths ?? AgentPaths.from(Platform.environment);

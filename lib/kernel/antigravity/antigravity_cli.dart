@@ -5,9 +5,12 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
+import '../../models/model_provider.dart' show formatTokens;
+import '../../settings/user_settings.dart' show GlobalStorage;
 import '../claude_code/claude_code_transport.dart';
 import '../claude_code/claude_environment.dart';
 import '../claude_code/claude_path_setting.dart';
+import 'antigravity_account_models.dart' show AntigravityModelQuota;
 
 /// Built-in provider id for Antigravity CLI (`agy`) in Settings → Models
 /// and the session model picker.
@@ -48,6 +51,8 @@ class AntigravityModel {
     this.defaultEffort,
     this.contextOptions = const [256000],
     this.defaultContext = 256000,
+    this.maxContextTokens,
+    this.maxOutputTokens,
     this.supportsPresetContextWindow = false,
   });
 
@@ -70,11 +75,19 @@ class AntigravityModel {
   /// Default effort level when [effortLevels] is non-empty.
   final String? defaultEffort;
 
-  /// Selectable context window capacities (in tokens).
+  /// Selectable context window / auto-compact capacities (in tokens).
   final List<int> contextOptions;
 
-  /// Default context window capacity (in tokens).
+  /// Default context window / auto-compact capacity (in tokens).
   final int defaultContext;
+
+  /// Model's upstream maximum context window reported by `fetchAvailableModels`
+  /// (e.g. `1048576` for Gemini 4, `1000000` for Claude 5.5, `131072` for
+  /// GPT-OSS 120B).
+  final int? maxContextTokens;
+
+  /// Model's upstream maximum output tokens reported by `fetchAvailableModels`.
+  final int? maxOutputTokens;
 
   /// Whether `agy` natively switches this model's server preset window via
   /// `--settings={"contextWindow":"256K"|"512K"|"900K"}` (`offersContextWindow`).
@@ -101,12 +114,9 @@ class AntigravityModel {
   }
 
   /// Menu label for a selectable context window option (`baseLabel` is e.g.
-  /// `256K` or `512K`).
+  /// `256K`, `512K`, `900K`, or `1M`).
   String contextOptionLabel(String baseLabel, int tokens) {
     if (contextOptions.length == 1) return '$baseLabel（官方固定）';
-    if (!supportsPresetContextWindow && tokens > defaultContext) {
-      return '$baseLabel（强制）';
-    }
     return baseLabel;
   }
 
@@ -117,15 +127,25 @@ class AntigravityModel {
         256000 => '默认窗口 · 1x 配额倍率',
         512000 => '扩展窗口 · 1.3x 配额倍率',
         900000 => '超长窗口 · 1.8x 配额倍率',
+        1000000 => '1M 完整上下文（自动按模型上限对齐）',
         _ => tokens == defaultContext ? '默认窗口' : '扩展上下文窗口',
       };
     }
-    if (tokens == defaultContext) return '默认完整窗口';
+    if (tokens == defaultContext) {
+      if (maxContextTokens != null && maxContextTokens! >= 1000000) {
+        return '默认自动压缩阈值 · 模型上限 1M';
+      }
+      return '默认完整窗口';
+    }
+    if (tokens >= 1000000) {
+      return '1M 完整上下文（自动按模型上限对齐）';
+    }
     if (tokens > defaultContext) {
-      return '强制 ${antigravityPresetContextChoices[tokens] ?? '$tokens'} 上下文窗口';
+      return '${formatTokens(tokens)} 自动压缩阈值';
     }
     return switch (tokens) {
       64000 => '64K 自动压缩阈值',
+      128000 => '128K 自动压缩阈值',
       256000 => '256K 自动压缩阈值',
       512000 => '512K 自动压缩阈值',
       900000 => '900K 自动压缩阈值',
@@ -134,93 +154,116 @@ class AntigravityModel {
   }
 }
 
-/// Built-in and dynamically queried model families of Antigravity CLI (`agy`).
+/// Built-in fallback and dynamically queried model families of Antigravity CLI
+/// (`agy`). Live models are fetched from `agy --output-format json models`,
+/// cached in [cache], and enriched with real `maxTokens`/`maxOutputTokens`
+/// metadata from `fetchAvailableModels`.
 abstract final class AntigravityModels {
   static const List<AntigravityModel> defaults = [
     AntigravityModel(
       id: 'gemini-4-neon',
       label: 'Gemini 4 Neon',
-      description: '256K–512K context · Frontier reasoning & coding',
+      description: '1M context · Frontier reasoning & coding',
       effortLevels: ['low', 'medium', 'high', 'xhigh'],
       defaultEffort: 'high',
-      contextOptions: [256000, 512000],
+      contextOptions: [256000, 512000, 1000000],
       defaultContext: 256000,
+      maxContextTokens: 1048576,
+      maxOutputTokens: 262144,
     ),
     AntigravityModel(
       id: 'gemini-4-carbon',
       label: 'Gemini 4 Carbon',
-      description: '256K–512K context · Frontier deep reasoning',
+      description: '1M context · Frontier deep reasoning',
       effortLevels: ['low', 'medium', 'high'],
-      defaultEffort: 'high',
-      contextOptions: [256000, 512000],
+      defaultEffort: 'medium',
+      contextOptions: [256000, 512000, 1000000],
       defaultContext: 256000,
+      maxContextTokens: 1048576,
+      maxOutputTokens: 262144,
     ),
     AntigravityModel(
       id: 'gemini-4-argon',
       label: 'Gemini 4 Argon',
-      description: '256K–900K context · Frontier reasoning & coding',
+      description: '1M context · Frontier reasoning & coding',
       effortLevels: ['low', 'medium', 'high'],
       defaultEffort: 'high',
-      contextOptions: [256000, 512000, 900000],
+      contextOptions: [256000, 512000, 900000, 1000000],
       defaultContext: 256000,
+      maxContextTokens: 1048576,
+      maxOutputTokens: 65536,
       supportsPresetContextWindow: true,
     ),
     AntigravityModel(
       id: 'gemini-4-hydrogen',
       label: 'Gemini 4 Hydrogen',
-      description: '256K–512K context · High-speed agentic engine',
+      description: '1M context · High-speed agentic engine',
       effortLevels: ['low', 'medium', 'high', 'xhigh'],
-      defaultEffort: 'high',
-      contextOptions: [256000, 512000],
+      defaultEffort: 'medium',
+      contextOptions: [256000, 512000, 1000000],
       defaultContext: 256000,
+      maxContextTokens: 1048576,
+      maxOutputTokens: 262144,
     ),
     AntigravityModel(
       id: 'gemini-pro-orchestrator-neon',
       label: 'Orchestrator (Neon)',
-      description: '256K–512K context · Neon planner + Hydrogen executor',
-      contextOptions: [256000, 512000],
+      description: '1M context · Neon planner + Hydrogen executor',
+      contextOptions: [256000, 512000, 1000000],
       defaultContext: 256000,
+      maxContextTokens: 1048576,
+      maxOutputTokens: 262144,
     ),
     AntigravityModel(
       id: 'gemini-pro-orchestrator',
       label: 'Orchestrator (Carbon)',
-      description: '256K–512K context · Carbon planner + Hydrogen executor',
-      contextOptions: [256000, 512000],
+      description: '1M context · Carbon planner + Hydrogen executor',
+      contextOptions: [256000, 512000, 1000000],
       defaultContext: 256000,
+      maxContextTokens: 1048576,
+      maxOutputTokens: 262144,
     ),
     AntigravityModel(
       id: 'gemini-pro-orchestrator-argon',
       label: 'Orchestrator (Argon)',
-      description: '256K–512K context · Argon planner + Hydrogen executor',
-      contextOptions: [256000, 512000],
+      description: '1M context · Argon planner + Hydrogen executor',
+      contextOptions: [256000, 512000, 1000000],
       defaultContext: 256000,
+      maxContextTokens: 1048576,
+      maxOutputTokens: 262144,
     ),
     AntigravityModel(
       id: 'gemini-3.8-flash',
       label: 'Gemini 3.8 Flash',
-      description: '256K–512K context · Low-latency coding & sub-tasks',
+      description: '1M context · Low-latency coding & sub-tasks',
       effortLevels: ['low', 'medium', 'high'],
       defaultEffort: 'high',
-      contextOptions: [256000, 512000],
+      contextOptions: [256000, 512000, 1000000],
       defaultContext: 256000,
+      maxContextTokens: 1048576,
+      maxOutputTokens: 65536,
     ),
     AntigravityModel(
       id: 'claude-opus-5-5',
       label: 'Claude Opus 5.5',
-      description: '256K–512K context · Anthropic flagship reasoning',
+      description: '1M context · Anthropic flagship reasoning',
       effortLevels: ['low', 'medium', 'high'],
-      defaultEffort: 'high',
-      contextOptions: [256000, 512000],
+      defaultEffort: 'medium',
+      contextOptions: [256000, 512000, 1000000],
       defaultContext: 256000,
+      maxContextTokens: 1000000,
+      maxOutputTokens: 128000,
     ),
     AntigravityModel(
       id: 'claude-sonnet-5-5',
       label: 'Claude Sonnet 5.5',
-      description: '256K–512K context · Balanced Anthropic coding model',
+      description: '1M context · Balanced Anthropic coding model',
       effortLevels: ['low', 'medium', 'high'],
       defaultEffort: 'medium',
-      contextOptions: [256000, 512000],
+      contextOptions: [256000, 512000, 1000000],
       defaultContext: 256000,
+      maxContextTokens: 1000000,
+      maxOutputTokens: 128000,
     ),
     AntigravityModel(
       id: 'gpt-oss-120b',
@@ -229,12 +272,62 @@ abstract final class AntigravityModels {
       description: '128K context · Open-weight reasoning model',
       contextOptions: [128000],
       defaultContext: 128000,
+      maxContextTokens: 131072,
+      maxOutputTokens: 32768,
     ),
   ];
 
+  static const cacheKey = 'antigravity.models';
+
   static List<AntigravityModel> _current = defaults;
+  static final ValueNotifier<List<AntigravityModel>> _notifier =
+      ValueNotifier<List<AntigravityModel>>(defaults);
+  static GlobalStorage? _cache;
+  static List<Map<String, String>>? _lastRawModels;
+  static final Map<String, ({int? maxTokens, int? maxOutputTokens})>
+  _liveMetadata = {};
+  static bool _hasFetchedLive = false;
 
   static List<AntigravityModel> get current => _current;
+
+  /// Emits whenever the dynamic Antigravity model list or metadata changes
+  /// (e.g. after `agy models` finishes, on account switch, or after quota
+  /// metadata updates).
+  static ValueListenable<List<AntigravityModel>> get changes => _notifier;
+
+  /// Whether a live `agy --output-format json models` response has been applied
+  /// in this process.
+  static bool get hasFetchedLive => _hasFetchedLive;
+
+  /// Persistent storage backing the last dynamically fetched `agy models` list
+  /// so restarts show the user's real models immediately before live refresh.
+  static GlobalStorage? get cache => _cache;
+  static set cache(GlobalStorage? storage) {
+    _cache = storage;
+    if (storage == null || _hasFetchedLive) return;
+    final cached = _decodeRawModels(storage.get<List<Object?>>(cacheKey));
+    if (cached.isNotEmpty) {
+      _lastRawModels = cached;
+      _rebuildFromRaw(cached);
+    }
+  }
+
+  @visibleForTesting
+  static void resetForTesting() {
+    _cache = null;
+    _lastRawModels = null;
+    _liveMetadata.clear();
+    _hasFetchedLive = false;
+    _setCurrent(defaults);
+  }
+
+  /// Legacy / Enterprise-only Antigravity family IDs recognized for historical
+  /// transcript attribution even when omitted from consumer `agy models`.
+  static const Set<String> _knownLegacyFamilyIds = {
+    'gemini-3.7-flash',
+    'gemini-3.6-flash',
+    'gemini-3.1-pro',
+  };
 
   static final RegExp _effortIdSuffix = RegExp(
     r'-(low|medium|high|xhigh|max)$',
@@ -264,23 +357,89 @@ abstract final class AntigravityModels {
     );
   }
 
-  /// Looks up the [AntigravityModel] family matching [model] (accepts both
-  /// `@antigravity-cli/<id>`, family IDs like `gemini-4-carbon`, and legacy
-  /// variant IDs like `gemini-4-carbon-medium`).
+  static AntigravityModel? _lookupIn(
+    List<AntigravityModel> models,
+    String bare,
+  ) {
+    for (final m in models) {
+      if (m.id == bare || m.effectiveCliModel == bare) return m;
+    }
+    final (:familyId, effort: _) = splitVariantId(bare);
+    for (final m in models) {
+      if (m.id == familyId) return m;
+    }
+    return null;
+  }
+
+  /// Looks up the [AntigravityModel] family matching [model] in [current]
+  /// (accepts `@antigravity-cli/<id>`, family IDs like `gemini-4-carbon`, and
+  /// legacy variant IDs like `gemini-4-carbon-medium`).
   static AntigravityModel? of(String? model) {
     if (model == null || model.isEmpty) return null;
     final prefixed = model.startsWith('@$antigravityBuiltinProviderId/');
     final bare = stripPrefix(model);
     if (bare.isEmpty) return null;
     if (bare == 'default') return prefixed ? _current.first : null;
-    for (final m in _current) {
-      if (m.id == bare || m.effectiveCliModel == bare) return m;
+    return _lookupIn(_current, bare);
+  }
+
+  static AntigravityModel? _defaultOf(String? model) {
+    if (model == null || model.isEmpty) return null;
+    final bare = stripPrefix(model);
+    if (bare.isEmpty || bare == 'default') return null;
+    return _lookupIn(defaults, bare);
+  }
+
+  /// Preferred lightweight Antigravity model for auxiliary / AI actions turns
+  /// (`gemini-4-hydrogen` on `agy` 1.5.20+, falling back to `gemini-3.8-flash`
+  /// on Enterprise-only lists, then the first offered model).
+  static AntigravityModel get preferredFastModel =>
+      of('gemini-4-hydrogen') ?? of('gemini-3.8-flash') ?? _current.first;
+
+  /// Resolves an auxiliary / fast-action model ref, automatically migrating
+  /// unavailable legacy `gemini-3.8-flash*` refs to [preferredFastModel]
+  /// (`gemini-4-hydrogen` with `low` effort on consumer `agy` 1.5.20 accounts).
+  static ({AntigravityModel model, String? effort}) resolveFastModel(
+    String? requested,
+  ) {
+    if (requested != null && requested.trim().isNotEmpty) {
+      final parsed = parseVariant(requested);
+      if (parsed != null) {
+        final eff =
+            parsed.effort ??
+            (parsed.model.effortLevels.contains('low')
+                ? 'low'
+                : parsed.model.defaultEffort);
+        return (model: parsed.model, effort: eff);
+      }
+      final bare = stripPrefix(requested).trim();
+      final (:familyId, :effort) = splitVariantId(bare);
+      if (familyId != 'gemini-3.8-flash' &&
+          familyId != 'gemini-4-hydrogen' &&
+          bare != 'default') {
+        final known = _defaultOf(requested);
+        if (known != null) {
+          final eff =
+              (effort != null && known.effortLevels.contains(effort))
+              ? effort
+              : (known.effortLevels.contains('low')
+                    ? 'low'
+                    : known.defaultEffort);
+          return (model: known, effort: eff);
+        }
+        return (
+          model: AntigravityModel(
+            id: familyId,
+            cliModelId: bare,
+            label: familyId,
+          ),
+          effort: null,
+        );
+      }
     }
-    final (:familyId, effort: _) = splitVariantId(bare);
-    for (final m in _current) {
-      if (m.id == familyId) return m;
-    }
-    return null;
+    final fast = preferredFastModel;
+    final eff = fast.effortLevels.contains('low') ? 'low' : fast.defaultEffort;
+    return (model: fast, effort: eff);
   }
 
   /// Resolves [model] into its canonical [AntigravityModel] and any explicit
@@ -297,16 +456,19 @@ abstract final class AntigravityModels {
   }
 
   /// Whether [model] is an `@antigravity-cli/<id>` reference or a known
-  /// Antigravity CLI model/variant ID.
+  /// Antigravity CLI model/variant ID (including Enterprise/historical models
+  /// not offered on consumer accounts).
   static bool isAntigravityModel(String? model) {
     if (model == null || model.isEmpty) return false;
     if (model.startsWith('@$antigravityBuiltinProviderId/')) return true;
-    return of(model) != null;
+    if (of(model) != null || _defaultOf(model) != null) return true;
+    final (:familyId, effort: _) = splitVariantId(model);
+    return _knownLegacyFamilyIds.contains(familyId.toLowerCase());
   }
 
   /// Canonical bare family ID (e.g. `gemini-4-carbon`) for UI selection state.
   static String bareModelId(String? model) {
-    final found = of(model);
+    final found = of(model) ?? _defaultOf(model);
     if (found != null) return found.id;
     final bare = stripPrefix(model);
     if (bare.isEmpty || bare == 'default') return _current.first.id;
@@ -324,7 +486,9 @@ abstract final class AntigravityModels {
 
   /// Display label for [modelId].
   static String labelOf(String modelId) {
-    return of(modelId)?.label ?? bareModelId(modelId);
+    return of(modelId)?.label ??
+        _defaultOf(modelId)?.label ??
+        bareModelId(modelId);
   }
 
   /// Returns the canonical `agy` `--settings` `contextWindow` string (`"256K"`,
@@ -339,44 +503,257 @@ abstract final class AntigravityModels {
   /// selectable `256K / 512K / 900K` windows on `Gemini 4 Argon`; all other
   /// families use Cortex's fixed `256K` (`256,000`) checkpoint limit (`128K`
   /// for `gpt-oss-*`).
+  /// Context window presets derived dynamically from live `fetchAvailableModels`
+  /// metadata (`maxTokens` / `maxOutputTokens`) when available, falling back to
+  /// `agy` 1.5.20 family defaults (`1M` for Gemini 4 / Claude 5.5, `128K` for
+  /// `gpt-oss-*`).
   static ({
     List<int> options,
     int defaultContext,
+    int? maxContextTokens,
+    int? maxOutputTokens,
     String summary,
     bool supportsPreset,
   })
-  _contextProfileFor(String familyId) {
+  _contextProfileFor(
+    String familyId, {
+    int? liveMaxTokens,
+    int? liveMaxOutputTokens,
+  }) {
     final lower = familyId.toLowerCase();
-    if (lower.startsWith('gpt-oss')) {
+    final isArgon = lower == 'gemini-4-argon';
+    final isGptOss = lower.startsWith('gpt-oss');
+    final isClaude = lower.startsWith('claude-');
+
+    final maxTokens = (liveMaxTokens != null && liveMaxTokens > 0)
+        ? liveMaxTokens
+        : isGptOss
+        ? 131072
+        : isClaude
+        ? 1000000
+        : 1048576;
+    final maxOut = (liveMaxOutputTokens != null && liveMaxOutputTokens > 0)
+        ? liveMaxOutputTokens
+        : isGptOss
+        ? 32768
+        : isClaude
+        ? 128000
+        : (isArgon || lower.contains('flash'))
+        ? 65536
+        : 262144;
+
+    final providerTag = isGptOss
+        ? 'Open-weight model'
+        : isClaude
+        ? 'Anthropic coding model'
+        : 'Google Antigravity';
+
+    if (isArgon) {
+      final options = maxTokens >= 1000000
+          ? const [256000, 512000, 900000, 1000000]
+          : const [256000, 512000, 900000];
+      final capLabel = maxTokens >= 1000000 ? '1M' : formatTokens(maxTokens);
       return (
-        options: const [128000],
-        defaultContext: 128000,
-        summary: '128K context · Open-weight model',
-        supportsPreset: false,
-      );
-    }
-    if (lower == 'gemini-4-argon') {
-      return (
-        options: const [256000, 512000, 900000],
+        options: options,
         defaultContext: 256000,
-        summary: '256K–900K context · Google Antigravity',
+        maxContextTokens: maxTokens,
+        maxOutputTokens: maxOut,
+        summary: '$capLabel context · $providerTag',
         supportsPreset: true,
       );
     }
-    if (lower.startsWith('claude-')) {
+
+    if (maxTokens >= 1000000) {
       return (
-        options: const [256000, 512000],
+        options: const [256000, 512000, 1000000],
         defaultContext: 256000,
-        summary: '256K–512K context · Anthropic coding model',
+        maxContextTokens: maxTokens,
+        maxOutputTokens: maxOut,
+        summary: '1M context · $providerTag',
         supportsPreset: false,
       );
     }
+
+    if (maxTokens >= 512000) {
+      return (
+        options: const [256000, 512000],
+        defaultContext: 256000,
+        maxContextTokens: maxTokens,
+        maxOutputTokens: maxOut,
+        summary: '${formatTokens(maxTokens)} context · $providerTag',
+        supportsPreset: false,
+      );
+    }
+
+    if (maxTokens >= 200000) {
+      final cap = maxTokens == 262144 ? 256000 : maxTokens;
+      return (
+        options: [cap],
+        defaultContext: cap,
+        maxContextTokens: maxTokens,
+        maxOutputTokens: maxOut,
+        summary: '${formatTokens(cap)} context · $providerTag',
+        supportsPreset: false,
+      );
+    }
+
+    final smallCap = (maxTokens == 131072 || maxTokens == 128000)
+        ? 128000
+        : maxTokens;
     return (
-      options: const [256000, 512000],
-      defaultContext: 256000,
-      summary: '256K–512K context · Google Antigravity',
+      options: [smallCap],
+      defaultContext: smallCap,
+      maxContextTokens: maxTokens,
+      maxOutputTokens: maxOut,
+      summary: '${formatTokens(smallCap)} context · $providerTag',
       supportsPreset: false,
     );
+  }
+
+  static List<Map<String, String>> _decodeRawModels(Object? raw) {
+    if (raw is! List) return const [];
+    final items = <Map<String, String>>[];
+    for (final item in raw) {
+      if (item is! Map || item['id'] is! String) continue;
+      final id = (item['id'] as String).trim();
+      if (id.isEmpty) continue;
+      final label = ((item['label'] as String?) ?? id).trim();
+      items.add({'id': id, 'label': label});
+    }
+    return items;
+  }
+
+  static String _signature(List<AntigravityModel> models) => jsonEncode([
+    for (final m in models)
+      [
+        m.id,
+        m.cliModelId,
+        m.label,
+        m.description,
+        m.effortLevels,
+        m.defaultEffort,
+        m.contextOptions,
+        m.defaultContext,
+        m.maxContextTokens,
+        m.maxOutputTokens,
+        m.supportsPresetContextWindow,
+      ],
+  ]);
+
+  static void _setCurrent(List<AntigravityModel> next) {
+    final immutable = List<AntigravityModel>.unmodifiable(next);
+    if (_signature(_current) == _signature(immutable)) return;
+    _current = immutable;
+    _notifier.value = immutable;
+  }
+
+  /// Enriches dynamic Antigravity model capabilities (`maxContextTokens`,
+  /// `maxOutputTokens`, and selectable `contextOptions`) using live
+  /// `fetchAvailableModels` metadata from [AntigravityQuotaFetcher].
+  static void updateMetadataFromQuotas(Iterable<AntigravityModelQuota> quotas) {
+    final nextMeta = <String, ({int? maxTokens, int? maxOutputTokens})>{};
+    final fromDisabled = <String>{};
+
+    for (final q in quotas) {
+      final rawName = q.name.trim();
+      if (rawName.isEmpty) continue;
+      if ((q.maxTokens == null || q.maxTokens! <= 0) &&
+          (q.maxOutputTokens == null || q.maxOutputTokens! <= 0)) {
+        continue;
+      }
+      final isDisabled = rawName.endsWith('-disabled');
+      final cleanName = isDisabled
+          ? rawName.substring(0, rawName.length - '-disabled'.length)
+          : rawName;
+      final (:familyId, effort: _) = splitVariantId(cleanName);
+      if (familyId.isEmpty) continue;
+      final key = familyId.toLowerCase();
+      if (isDisabled && nextMeta.containsKey(key) && !fromDisabled.contains(key)) {
+        continue;
+      }
+      nextMeta[key] = (
+        maxTokens: q.maxTokens,
+        maxOutputTokens: q.maxOutputTokens,
+      );
+      if (isDisabled) {
+        fromDisabled.add(key);
+      } else {
+        fromDisabled.remove(key);
+      }
+    }
+
+    if (nextMeta.isEmpty) return;
+
+    var changed = false;
+    for (final MapEntry(:key, :value) in nextMeta.entries) {
+      if (_liveMetadata[key] != value) {
+        _liveMetadata[key] = value;
+        changed = true;
+      }
+    }
+    if (!changed) return;
+
+    if (_lastRawModels case final raw? when raw.isNotEmpty) {
+      _rebuildFromRaw(raw);
+    } else {
+      _rebuildDefaultsWithLiveMetadata();
+    }
+  }
+
+  static void _rebuildDefaultsWithLiveMetadata() {
+    final rebuilt = <AntigravityModel>[];
+    for (final preset in defaults) {
+      final meta = _liveMetadata[preset.id.toLowerCase()];
+      if (meta == null) {
+        rebuilt.add(preset);
+        continue;
+      }
+      final profile = _contextProfileFor(
+        preset.id,
+        liveMaxTokens: meta.maxTokens,
+        liveMaxOutputTokens: meta.maxOutputTokens,
+      );
+      rebuilt.add(
+        AntigravityModel(
+          id: preset.id,
+          cliModelId: preset.cliModelId,
+          label: preset.label,
+          description: _describeWithContext(preset.description, profile),
+          effortLevels: preset.effortLevels,
+          defaultEffort: preset.defaultEffort,
+          contextOptions: profile.options,
+          defaultContext: profile.defaultContext,
+          maxContextTokens: profile.maxContextTokens,
+          maxOutputTokens: profile.maxOutputTokens,
+          supportsPresetContextWindow: profile.supportsPreset,
+        ),
+      );
+    }
+    _setCurrent(rebuilt);
+  }
+
+  static String _describeWithContext(
+    String? presetDescription,
+    ({
+      List<int> options,
+      int defaultContext,
+      int? maxContextTokens,
+      int? maxOutputTokens,
+      String summary,
+      bool supportsPreset,
+    })
+    profile,
+  ) {
+    if (presetDescription == null || presetDescription.isEmpty) {
+      return profile.summary;
+    }
+    final dot = presetDescription.indexOf(' · ');
+    if (dot <= 0) return presetDescription;
+    final capTokens = profile.maxContextTokens ?? profile.options.last;
+    final capLabel = capTokens >= 1000000
+        ? '1M'
+        : formatTokens(profile.options.last);
+    return '$capLabel context${presetDescription.substring(dot)}';
   }
 
   /// Updates the cached model list from `agy --output-format json models`,
@@ -388,17 +765,36 @@ abstract final class AntigravityModels {
     if (command is! Map) return;
     final data = command['data'];
     if (data is! Map) return;
-    final rawModels = data['models'];
-    if (rawModels is! List || rawModels.isEmpty) return;
+    final rawModels = _decodeRawModels(data['models']);
+    if (rawModels.isEmpty) return;
 
+    _hasFetchedLive = true;
+    _lastRawModels = rawModels;
+    _rebuildFromRaw(rawModels);
+
+    final storage = _cache;
+    if (storage != null) {
+      final prev = _decodeRawModels(storage.get<List<Object?>>(cacheKey));
+      if (jsonEncode(prev) != jsonEncode(rawModels)) {
+        unawaited(
+          storage
+              .set(cacheKey, rawModels)
+              .catchError(
+                (Object error) => debugPrint('$cacheKey not kept: $error'),
+              ),
+        );
+      }
+    }
+  }
+
+  static void _rebuildFromRaw(List<Map<String, String>> rawModels) {
     final groups = <String, _FamilyBuilder>{};
     final order = <String>[];
 
     for (final item in rawModels) {
-      if (item is! Map || item['id'] is! String) continue;
-      final rawId = (item['id'] as String).trim();
+      final rawId = (item['id'] ?? '').trim();
       if (rawId.isEmpty) continue;
-      final rawLabel = ((item['label'] as String?) ?? rawId).trim();
+      final rawLabel = (item['label'] ?? rawId).trim();
 
       final (:familyId, :effort) = splitVariantId(rawId);
       final cleanLabel = effort != null
@@ -427,12 +823,20 @@ abstract final class AntigravityModels {
           if (b.efforts.contains(level)) level,
       ];
       final preset = byDefaultId[familyId];
-      final profile = _contextProfileFor(familyId);
+      final liveMeta = _liveMetadata[familyId.toLowerCase()];
+      final profile = _contextProfileFor(
+        familyId,
+        liveMaxTokens: liveMeta?.maxTokens ?? preset?.maxContextTokens,
+        liveMaxOutputTokens:
+            liveMeta?.maxOutputTokens ?? preset?.maxOutputTokens,
+      );
       final multiEffort = sortedEfforts.length > 1;
       final defaultEffort = multiEffort
           ? (preset?.defaultEffort != null &&
                     sortedEfforts.contains(preset!.defaultEffort)
                 ? preset.defaultEffort
+                : sortedEfforts.contains('medium')
+                ? 'medium'
                 : sortedEfforts.contains('high')
                 ? 'high'
                 : sortedEfforts.first)
@@ -443,19 +847,20 @@ abstract final class AntigravityModels {
           id: familyId,
           cliModelId: multiEffort ? null : b.rawVariantIds.first,
           label: b.label.isNotEmpty ? b.label : (preset?.label ?? familyId),
-          description: preset?.description ?? profile.summary,
+          description: _describeWithContext(preset?.description, profile),
           effortLevels: multiEffort ? sortedEfforts : const [],
           defaultEffort: defaultEffort,
-          contextOptions: preset?.contextOptions ?? profile.options,
-          defaultContext: preset?.defaultContext ?? profile.defaultContext,
-          supportsPresetContextWindow:
-              preset?.supportsPresetContextWindow ?? profile.supportsPreset,
+          contextOptions: profile.options,
+          defaultContext: profile.defaultContext,
+          maxContextTokens: profile.maxContextTokens,
+          maxOutputTokens: profile.maxOutputTokens,
+          supportsPresetContextWindow: profile.supportsPreset,
         ),
       );
     }
 
     if (parsed.isNotEmpty) {
-      _current = parsed;
+      _setCurrent(parsed);
     }
   }
 }
@@ -473,6 +878,8 @@ class _FamilyBuilder {
 abstract final class LocalAntigravity {
   static bool? _installed;
   static Map<String, String>? _shellEnv;
+  static Future<void>? _refreshInFlight;
+  static bool _refreshPendingFollowUp = false;
 
   static String? _lookupEnvVar(
     Map<String, String> env,
@@ -583,8 +990,10 @@ abstract final class LocalAntigravity {
 
     if (home.isNotEmpty) {
       final join = win ? p.windows.join : p.join;
-      addCandidate(join(home, '.gemini', 'bin', exe));
+      // Official `agy` installer puts the binary in `~/.local/bin/agy`; check
+      // it before the legacy `~/.gemini/bin/agy` location so newer installs win.
       addCandidate(join(home, '.local', 'bin', exe));
+      addCandidate(join(home, '.gemini', 'bin', exe));
       addCandidate(join(home, '.antigravity', 'antigravity', 'bin', exe));
     }
     if (mac) {
@@ -643,7 +1052,55 @@ abstract final class LocalAntigravity {
     }
   }
 
+  /// Refreshes [AntigravityModels.current] by running
+  /// `agy --output-format json models`. When [force] is true and a refresh is
+  /// already running (for example, right after switching Google accounts),
+  /// schedules one follow-up refresh once the current probe completes.
+  static Future<void> refreshModels({bool force = false}) async {
+    if (kIsWeb) return;
+    try {
+      final env = _shellEnv ?? await ClaudeEnvironment.of();
+      _shellEnv = env;
+      final exe = _findExecutable(env);
+      _installed = exe != null;
+      if (exe == null) return;
+      await _refreshModels(exe, env, force: force);
+    } on Object {
+      // Fall back to cached or default models.
+    }
+  }
+
   static Future<void> _refreshModels(
+    String executable,
+    Map<String, String> env, {
+    bool force = false,
+  }) {
+    final inFlight = _refreshInFlight;
+    if (inFlight != null) {
+      if (force) _refreshPendingFollowUp = true;
+      return inFlight;
+    }
+    final task = _refreshModelsLoop(executable, env);
+    _refreshInFlight = task;
+    task.whenComplete(() {
+      if (identical(_refreshInFlight, task)) {
+        _refreshInFlight = null;
+      }
+    });
+    return task;
+  }
+
+  static Future<void> _refreshModelsLoop(
+    String executable,
+    Map<String, String> env,
+  ) async {
+    do {
+      _refreshPendingFollowUp = false;
+      await _refreshModelsImpl(executable, env);
+    } while (_refreshPendingFollowUp);
+  }
+
+  static Future<void> _refreshModelsImpl(
     String executable,
     Map<String, String> env,
   ) async {
@@ -652,7 +1109,7 @@ abstract final class LocalAntigravity {
         executable,
         const ['--output-format', 'json', 'models'],
         environment: env,
-      ).timeout(const Duration(seconds: 6));
+      ).timeout(const Duration(seconds: 15));
       if (result.exitCode == 0) {
         final stdout = '${result.stdout}'.trim();
         for (final line in const LineSplitter().convert(stdout)) {
@@ -662,7 +1119,7 @@ abstract final class LocalAntigravity {
         }
       }
     } on Object {
-      // Fall back to AntigravityModels.defaults.
+      // Fall back to cached or default models.
     }
   }
 
@@ -680,6 +1137,7 @@ abstract final class LocalAntigravity {
       }
       final version = await _versionOf(expanded, env);
       _installed = true;
+      unawaited(_refreshModels(expanded, env));
       return LocalClaudeFound(expanded, version);
     }
     final exe = _findExecutable(env);
@@ -737,7 +1195,7 @@ abstract final class LocalAntigravity {
       throw const ClaudeUnavailable(
         '本机未找到 Antigravity CLI (agy)',
         detail:
-            '请确认已安装 Antigravity (~/.gemini/bin/agy 或 ~/.local/bin/agy)，'
+            '请确认已安装 Antigravity (~/.local/bin/agy 或 ~/.gemini/bin/agy)，'
             '或在「设置 → 通用」中指定 agy 可执行文件路径。',
       );
     }

@@ -87,6 +87,22 @@ const List<Map<String, Object?>> antigravityBuiltinCommands = [
     'builtin': true,
     'category': 'builtin',
   },
+  {
+    'name': 'agy-customizations',
+    'description':
+        'Create, fix, or explain Antigravity rules, skills, plugins, hooks, and MCP servers',
+    'argumentHint': '[request]',
+    'builtin': true,
+    'category': 'builtin',
+  },
+  {
+    'name': 'antigravity-guide',
+    'description':
+        'Ask how to use or configure Antigravity CLI, App, IDE, or SDK',
+    'argumentHint': '[question]',
+    'builtin': true,
+    'category': 'builtin',
+  },
 ];
 
 /// Discovers Antigravity (`agy`) slash commands, workflows, and skills for
@@ -97,8 +113,10 @@ const List<Map<String, Object?>> antigravityBuiltinCommands = [
 /// 1. Built-in `agy` slash commands (`category: 'builtin'`)
 /// 2. Project commands / workflows / skills under `.agents/` (and `.agent/`),
 ///    walking up from [cwd] to the Git repository root (`category: 'project'`)
-/// 3. User global commands / workflows / skills under `~/.gemini/config/` and
-///    `~/.gemini/antigravity/global_workflows/` (`category: 'user'`)
+/// 3. User global commands / workflows / skills under `~/.gemini/config/`,
+///    `~/.gemini/antigravity/global_workflows/`, and `~/.agents/skills/`
+///    (with `~/.gemini/config/skills/` taking precedence on name collisions,
+///    matching `agy` v1.5.16+, `category: 'user'`)
 /// 4. Enabled installed plugin commands / workflows / skills under
 ///    `~/.gemini/config/plugins/` (`category: 'plugin'`)
 Future<List<Map<String, Object?>>> discoverAntigravityCommands({
@@ -181,6 +199,15 @@ Future<List<Map<String, Object?>>> discoverAntigravityCommands({
   );
   await _collectSkills(
     p.join(configDir, 'skills'),
+    category: 'user',
+    disabledSkills: normalizedDisabled,
+    into: userEntries,
+    seen: userSeen,
+  );
+  // agy v1.5.16+: cross-tool user-global Agent Skills in `~/.agents/skills`,
+  // with `~/.gemini/config/skills` taking precedence on name collisions.
+  await _collectSkills(
+    p.join(home, '.agents', 'skills'),
     category: 'user',
     disabledSkills: normalizedDisabled,
     into: userEntries,

@@ -444,7 +444,7 @@ abstract final class AntigravityQuotaFetcher {
     final strictestByPool = <AntigravityQuotaPool, AntigravityQuotaBucket>{};
     for (final group in groups) {
       for (final bucket in group.buckets) {
-        if (!bucket.remainingFractionKnown) continue;
+        if (!bucket.remainingFractionKnown || bucket.disabled) continue;
         final pool = AntigravityQuotaPool.classify(
           bucket.bucketId,
           group.displayName,
@@ -475,7 +475,12 @@ abstract final class AntigravityQuotaFetcher {
       model.name,
       model.displayName ?? '',
     );
-    final bucket = pool == null ? null : strictestByPool[pool];
+    final bucket = pool == null
+        ? null
+        : (strictestByPool[pool] ??
+              (pool.fallbackPool != null
+                  ? strictestByPool[pool.fallbackPool!]
+                  : null));
     if (bucket == null) return model;
 
     final primary = model.primaryRemainingFraction;

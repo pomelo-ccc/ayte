@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 
 import '../claude_code/claude_environment.dart';
 import 'antigravity_account_models.dart';
+import 'antigravity_cli.dart' show AntigravityModels, LocalAntigravity;
 import 'antigravity_oauth.dart';
 import 'antigravity_quota.dart';
 import 'antigravity_switcher.dart';
@@ -398,11 +399,19 @@ class AntigravityAccounts extends ChangeNotifier {
     }
     _loadedDir = dir.path;
     _initialized = true;
+    _syncModelMetadata(currentAccount);
 
     if (remaining.isNotEmpty || !indexFile.existsSync()) {
       await _saveIndex(dirPath: dir.path);
     }
     return true;
+  }
+
+  void _syncModelMetadata(AntigravityAccount? account) {
+    final models = account?.quota?.models;
+    if (models != null && models.isNotEmpty) {
+      AntigravityModels.updateMetadataFromQuotas(models);
+    }
   }
 
   /// Ensures `_currentAccountId` reflects the live Keychain/`agy` token if one
@@ -566,7 +575,11 @@ class AntigravityAccounts extends ChangeNotifier {
       await _saveAccount(acc);
       await _saveIndex();
       await _recordUsageSpan(acc.id);
+      _syncModelMetadata(acc);
       await onActiveAccountSwitched?.call(acc);
+      if (!Platform.environment.containsKey('FLUTTER_TEST')) {
+        unawaited(LocalAntigravity.refreshModels(force: true));
+      }
 
       // Refresh quota in the background right after switching if stale (>5 min).
       final lastQuota = acc.quota?.lastUpdated ?? 0;
@@ -607,6 +620,7 @@ class AntigravityAccounts extends ChangeNotifier {
       }
       if (accountId == _currentAccountId) {
         _lastRefreshError = null;
+        _syncModelMetadata(updated);
       }
       return updated;
     } on Object catch (error) {

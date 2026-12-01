@@ -64,6 +64,7 @@ import 'icons/emoji_sheet.dart';
 import 'icons/icon_library.dart';
 import 'icons/icon_storage.dart';
 import 'icons/site_icons.dart';
+import 'kernel/antigravity/antigravity_accounts.dart';
 import 'kernel/antigravity/antigravity_cli.dart';
 import 'kernel/antigravity/antigravity_transport.dart'
     if (dart.library.js_interop) 'kernel/antigravity/antigravity_transport_stub.dart'
@@ -590,12 +591,15 @@ void followSettingsFiles(SettingsFiles files) {
       }
     }
   };
-  // Settings → General → Antigravity CLI: custom executable path & core.
+  // Settings → General → Antigravity CLI: custom executable path, cached
+  // live models, account metadata & core.
   AntigravityPathSetting.current = () => AntigravityPathSetting.parse(
     files.settings[AntigravityPathSetting.settingKey],
   );
+  AntigravityModels.cache = files.storage;
   ClaudeCore.antigravityInstalled = LocalAntigravity.installed;
   unawaited(LocalAntigravity.lookForInstall());
+  unawaited(AntigravityAccounts.instance.ensureInitialized());
   // CodeBuddy CLI & multi-account store (shares ~/.cyte/codebuddy_accounts).
   CodeBuddyPathSetting.current = () => CodeBuddyPathSetting.parse(
     files.settings[CodeBuddyPathSetting.settingKey],

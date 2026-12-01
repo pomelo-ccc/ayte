@@ -139,8 +139,10 @@ class AntigravityUsageBucketRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final pct = bucket.percentage.clamp(0, 100);
-    final reset = pct < 100 ? formatUsageResetIn(bucket.resetTime) : '';
+    final pct = bucket.disabled ? 0 : bucket.percentage.clamp(0, 100);
+    final reset = !bucket.disabled && pct < 100
+        ? formatUsageResetIn(bucket.resetTime)
+        : '';
 
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 4.5),
@@ -176,17 +178,19 @@ class AntigravityUsageBucketRow extends StatelessWidget {
           ),
           const SizedBox(width: 12),
           Text(
-            '$pct% left',
+            bucket.disabled ? 'Disabled' : '$pct% left',
             style: TextStyle(
               fontSize: 12.5,
               fontWeight: FontWeight.w400,
-              color: secondaryColor,
+              color: bucket.disabled
+                  ? secondaryColor.withValues(alpha: 0.65)
+                  : secondaryColor,
               fontFeatures: const [FontFeature.tabularFigures()],
             ),
           ),
           const SizedBox(width: 8),
           AntigravityQuotaRing(
-            fraction: bucket.remainingFraction,
+            fraction: bucket.disabled ? 0.0 : bucket.remainingFraction,
             size: 18,
             strokeWidth: 2.1,
             trackColor: trackColor,

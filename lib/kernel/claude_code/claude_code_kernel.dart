@@ -148,6 +148,7 @@ class ClaudeCodeKernel
       ownModel: _ownModel,
     );
     _providers.addListener(_providersChanged);
+    AntigravityModels.changes.addListener(_antigravityModelsChanged);
     ExtensionSwitches.changes?.addListener(_applySwitches);
     _live.add(this);
     _sessionId = _context.resume?.id;
@@ -1095,6 +1096,7 @@ class ClaudeCodeKernel
     _disposed = true;
     _goalRetry?.cancel();
     _providers.removeListener(_providersChanged);
+    AntigravityModels.changes.removeListener(_antigravityModelsChanged);
     ExtensionSwitches.changes?.removeListener(_applySwitches);
     _live.remove(this);
     _cancelSdkCalls();
@@ -3640,6 +3642,20 @@ class ClaudeCodeKernel
       _launchedModel = null;
       release();
     }
+  }
+
+  void _antigravityModelsChanged() {
+    if (_disposed) return;
+    if (_antigravityModelOf(_model) case final agy?) {
+      final ref = modelRef(antigravityBuiltinProviderId, agy.id);
+      final resolved = _agyWindowFor(agy, ref);
+      if (resolved != _contextWindow) {
+        _contextWindow = resolved;
+        _contextReported = true;
+        _reportContext();
+      }
+    }
+    emitInfoChanged();
   }
 
   /// The heading Antigravity CLI's own models are listed under.

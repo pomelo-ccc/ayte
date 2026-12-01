@@ -41,24 +41,39 @@ class _AntigravityAccountPickerState extends State<AntigravityAccountPicker> {
     unawaited(_store.ensureInitialized());
   }
 
-  /// Finds the `5h` and `weekly` buckets matching [bareModel] on [account].
+  /// Finds the `5h` and `weekly` buckets matching [bareModel] on [account],
+  /// falling back from dedicated `carbon`/`argon` pools to the unified
+  /// `Gemini Models` pool and skipping server-disabled windows (such as a
+  /// disabled `3p-5h` window when weekly quota is exhausted).
   ({AntigravityQuotaBucket? fiveHour, AntigravityQuotaBucket? weekly})
   _bucketsForModel(AntigravityAccount? account, String bareModel) {
     final groups = account?.quota?.resolvedUsageGroups ?? const [];
     final pool =
         AntigravityQuotaPool.ofModel(bareModel) ?? AntigravityQuotaPool.gemini;
-    AntigravityQuotaBucket? fiveHour;
-    AntigravityQuotaBucket? weekly;
-    for (final g in groups) {
-      for (final b in g.buckets) {
-        if (AntigravityQuotaPool.classify(b.bucketId, g.displayName) != pool) {
-          continue;
+    ({AntigravityQuotaBucket? fiveHour, AntigravityQuotaBucket? weekly})
+    findFor(AntigravityQuotaPool target) {
+      AntigravityQuotaBucket? fiveHour;
+      AntigravityQuotaBucket? weekly;
+      for (final g in groups) {
+        for (final b in g.buckets) {
+          if (b.disabled) continue;
+          if (AntigravityQuotaPool.classify(b.bucketId, g.displayName) !=
+              target) {
+            continue;
+          }
+          if (b.window == '5h') fiveHour = b;
+          if (b.window == 'weekly') weekly = b;
         }
-        if (b.window == '5h') fiveHour = b;
-        if (b.window == 'weekly') weekly = b;
       }
+      return (fiveHour: fiveHour, weekly: weekly);
     }
-    return (fiveHour: fiveHour, weekly: weekly);
+
+    final primary = findFor(pool);
+    if (primary.fiveHour != null || primary.weekly != null) return primary;
+    if (pool.fallbackPool case final fallback?) {
+      return findFor(fallback);
+    }
+    return primary;
   }
 
   static bool _hasExpiredResetWindow(AntigravityAccount? account) {

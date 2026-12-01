@@ -166,7 +166,13 @@ class _ModelsSettingsPageState extends State<ModelsSettingsPage> {
     super.initState();
     _reveal();
     ModelsSettingsPage.reveal.addListener(_reveal);
+    AntigravityModels.changes.addListener(_antigravityModelsChanged);
     if (_follows) FeaturedUpstream.known.addListener(_relist);
+    if (!Platform.environment.containsKey('FLUTTER_TEST') &&
+        !AntigravityModels.hasFetchedLive &&
+        _providers.antigravityOffered) {
+      unawaited(LocalAntigravity.refreshModels());
+    }
     // magpie's models as it has them now; else whether it is here, to be
     // offered. Not as the page is built: it says so to its listeners.
     scheduleMicrotask(
@@ -195,9 +201,14 @@ class _ModelsSettingsPageState extends State<ModelsSettingsPage> {
     _takeHosts(listed);
   }
 
+  void _antigravityModelsChanged() {
+    if (mounted) setState(() {});
+  }
+
   @override
   void dispose() {
     ModelsSettingsPage.reveal.removeListener(_reveal);
+    AntigravityModels.changes.removeListener(_antigravityModelsChanged);
     if (_follows) FeaturedUpstream.known.removeListener(_relist);
     super.dispose();
   }

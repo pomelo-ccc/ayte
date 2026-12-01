@@ -31,6 +31,14 @@ enum AntigravityQuotaPool {
   final String key;
   final String shortLabel;
 
+  /// Fallback pool when the backend consolidates dedicated Gemini tiers
+  /// (`carbon` / `argon`) into the unified `Gemini Models` quota pool.
+  AntigravityQuotaPool? get fallbackPool => switch (this) {
+    AntigravityQuotaPool.carbon ||
+    AntigravityQuotaPool.argon => AntigravityQuotaPool.gemini,
+    AntigravityQuotaPool.gemini || AntigravityQuotaPool.thirdParty => null,
+  };
+
   /// Classifies a bucket by `bucket_id` first, then `group_name`.
   static AntigravityQuotaPool? classify(String bucketId, String groupName) {
     final id = bucketId.trim().toLowerCase();
@@ -74,6 +82,7 @@ enum AntigravityQuotaPool {
           .where((w) => w.isNotEmpty)
           .toSet();
       if (lower.startsWith('gemini-pro-orchestrator')) {
+        if (words.contains('neon')) return AntigravityQuotaPool.gemini;
         return (words.contains('argon') || lower.contains('g1-pro'))
             ? AntigravityQuotaPool.argon
             : AntigravityQuotaPool.carbon;
@@ -301,6 +310,7 @@ class AntigravityQuotaBucket {
     this.resetTime = '',
     this.displayName = '',
     this.description,
+    this.disabled = false,
   });
 
   final String bucketId;
@@ -310,6 +320,10 @@ class AntigravityQuotaBucket {
   final String resetTime; // RFC3339
   final String displayName;
   final String? description;
+
+  /// Whether the server marked this window as inactive (for example, `3p-5h`
+  /// when the weekly limit is already exhausted).
+  final bool disabled;
 
   int get percentage =>
       remainingFractionKnown ? (remainingFraction.clamp(0.0, 1.0) * 100).round() : 0;
@@ -331,6 +345,7 @@ class AntigravityQuotaBucket {
       resetTime: '${json['reset_time'] ?? json['resetTime'] ?? ''}',
       displayName: '${json['display_name'] ?? json['displayName'] ?? ''}',
       description: json['description'] as String?,
+      disabled: json['disabled'] == true,
     );
   }
 
@@ -342,6 +357,7 @@ class AntigravityQuotaBucket {
     'reset_time': resetTime,
     'display_name': displayName,
     if (description != null) 'description': description,
+    if (disabled) 'disabled': true,
   };
 }
 
@@ -584,9 +600,13 @@ class AntigravityQuotaData {
     for (final pool in AntigravityQuotaPool.values) {
       final windows = byPool[pool];
       if (windows != null && windows.isNotEmpty) {
-        final chosen = windows[window.id] ??
-            (pool == AntigravityQuotaPool.argon ? windows['weekly'] : null) ??
-            windows.values.first;
+        final fiveHour = windows['5h'];
+        final weekly = windows['weekly'];
+        final activeFiveHour =
+            fiveHour != null && !fiveHour.disabled ? fiveHour : null;
+        final chosen = window == AntigravityQuotaWindow.fiveHour
+            ? (activeFiveHour ?? weekly ?? fiveHour ?? windows.values.first)
+            : (weekly ?? activeFiveHour ?? windows.values.first);
         final isFallbackWeekly =
             window == AntigravityQuotaWindow.fiveHour &&
             chosen.window == 'weekly';
@@ -598,6 +618,13 @@ class AntigravityQuotaData {
             windowLabel: isFallbackWeekly ? '周' : null,
           ),
         );
+        continue;
+      }
+
+      // When `quota_groups` already provides the consolidated fallback pool
+      // (e.g. `Gemini Models` covering `Gemini 4 Carbon` / `Argon`), avoid
+      // synthesizing phantom separate pool cards from per-model rows.
+      if (pool.fallbackPool != null && byPool.containsKey(pool.fallbackPool)) {
         continue;
       }
 
@@ -632,17 +659,25 @@ class AntigravityQuotaData {
         : (AntigravityQuotaPool.ofModel(modelId) ??
               AntigravityQuotaPool.gemini);
     final groups = quotaGroups ?? const [];
-    double? minFrac;
-    for (final g in groups) {
-      for (final b in g.buckets) {
-        if (!b.remainingFractionKnown) continue;
-        if (AntigravityQuotaPool.classify(b.bucketId, g.displayName) == pool) {
-          minFrac = minFrac == null
-              ? b.remainingFraction
-              : math.min(minFrac, b.remainingFraction);
+    double? minFracFor(AntigravityQuotaPool target) {
+      double? minFrac;
+      for (final g in groups) {
+        for (final b in g.buckets) {
+          if (!b.remainingFractionKnown || b.disabled) continue;
+          if (AntigravityQuotaPool.classify(b.bucketId, g.displayName) ==
+              target) {
+            minFrac = minFrac == null
+                ? b.remainingFraction
+                : math.min(minFrac, b.remainingFraction);
+          }
         }
       }
+      return minFrac;
     }
+
+    final minFrac =
+        minFracFor(pool) ??
+        (pool.fallbackPool != null ? minFracFor(pool.fallbackPool!) : null);
     if (minFrac != null) return (minFrac.clamp(0.0, 1.0) * 100).round();
     final matching = models.where(
       (m) => m.percentageKnown && AntigravityQuotaPool.ofModel(m.name) == pool,

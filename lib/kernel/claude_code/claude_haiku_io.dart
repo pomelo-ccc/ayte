@@ -256,15 +256,9 @@ Future<(String, int)> _runAntigravity(
   final combinedPrompt = system.trim().isEmpty
       ? effectivePrompt
       : 'System instruction: $system\n\n$effectivePrompt';
-  final parsed = AntigravityModels.parseVariant(
-    model ?? 'gemini-3.8-flash-low',
-  );
-  final cliModel =
-      parsed?.model.effectiveCliModel ??
-      AntigravityModels.cliModelIdOf(model ?? 'gemini-3.8-flash');
-  final cliEffort =
-      parsed?.effort ??
-      (parsed?.model.effortLevels.contains('low') == true ? 'low' : null);
+  final resolved = AntigravityModels.resolveFastModel(model);
+  final cliModel = resolved.model.effectiveCliModel;
+  final cliEffort = resolved.effort;
   final childEnv = <String, String>{
     ...cli.environment,
     ...proxy,

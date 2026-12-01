@@ -8,6 +8,7 @@ import 'package:baocode/chat/chat_models.dart';
 import 'package:baocode/chat/panels/context_usage_panel.dart';
 import 'package:baocode/chat/session_links.dart';
 import 'package:baocode/kernel/agent_kernel.dart';
+import 'package:baocode/kernel/antigravity/antigravity_account_models.dart';
 import 'package:baocode/kernel/antigravity/antigravity_cli.dart';
 import 'package:baocode/kernel/antigravity/antigravity_transport.dart';
 import 'package:baocode/kernel/claude_code/claude_code_kernel.dart';
@@ -23,6 +24,7 @@ import 'package:baocode/kernel/kernel_registry.dart';
 import 'package:baocode/kernel/kernel_types.dart';
 import 'package:baocode/models/model_providers.dart';
 import 'package:baocode/platform/data_dir.dart';
+import 'package:baocode/settings/user_settings.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
@@ -90,14 +92,16 @@ void main() {
         final neon = AntigravityModels.of('gemini-4-neon')!;
         expect(neon.label, 'Gemini 4 Neon');
         expect(neon.effortLevels, ['low', 'medium', 'high', 'xhigh']);
-        expect(neon.contextOptions, [256000, 512000]);
+        expect(neon.contextOptions, [256000, 512000, 1000000]);
         expect(neon.defaultContext, 256000);
+        expect(neon.maxContextTokens, 1048576);
         expect(neon.supportsPresetContextWindow, isFalse);
         expect(neon.resolveContextWindow(512000), 512000);
+        expect(neon.resolveContextWindow(1000000), 1000000);
 
         final argon = AntigravityModels.of('gemini-4-argon')!;
         expect(argon.effortLevels, ['low', 'medium', 'high']);
-        expect(argon.contextOptions, [256000, 512000, 900000]);
+        expect(argon.contextOptions, [256000, 512000, 900000, 1000000]);
         expect(argon.defaultContext, 256000);
         expect(argon.supportsPresetContextWindow, isTrue);
         expect(argon.resolveContextWindow(200000), 256000);
@@ -105,20 +109,22 @@ void main() {
 
         final hydrogen = AntigravityModels.of('gemini-4-hydrogen')!;
         expect(hydrogen.effortLevels, ['low', 'medium', 'high', 'xhigh']);
-        expect(hydrogen.contextOptions, [256000, 512000]);
+        expect(hydrogen.contextOptions, [256000, 512000, 1000000]);
         expect(hydrogen.defaultContext, 256000);
         expect(hydrogen.supportsPresetContextWindow, isFalse);
         expect(hydrogen.effectiveCliModel, 'gemini-4-hydrogen');
         expect(hydrogen.resolveContextWindow(512000), 512000);
+        expect(hydrogen.resolveContextWindow(1000000), 1000000);
 
         final orchestrator = AntigravityModels.of('gemini-pro-orchestrator')!;
         expect(orchestrator.effortLevels, isEmpty);
-        expect(orchestrator.contextOptions, [256000, 512000]);
+        expect(orchestrator.contextOptions, [256000, 512000, 1000000]);
 
         final claudeOpus = AntigravityModels.of('claude-opus-5-5')!;
         expect(claudeOpus.effortLevels, ['low', 'medium', 'high']);
-        expect(claudeOpus.contextOptions, [256000, 512000]);
+        expect(claudeOpus.contextOptions, [256000, 512000, 1000000]);
         expect(claudeOpus.defaultContext, 256000);
+        expect(claudeOpus.maxContextTokens, 1000000);
 
         final gptOss = AntigravityModels.of('gpt-oss-120b')!;
         expect(gptOss.effortLevels, isEmpty);
@@ -143,6 +149,64 @@ void main() {
       expect(gpt!.model.id, 'gpt-oss-120b');
       expect(gpt.effort, isNull);
     });
+
+    test(
+      'agy 1.5.20 defaults, consumer fast-model migration, and legacy attribution',
+      () {
+        addTearDown(AntigravityModels.resetForTesting);
+        AntigravityModels.resetForTesting();
+
+        expect(AntigravityModels.of('gemini-4-neon')?.defaultEffort, 'high');
+        expect(AntigravityModels.of('gemini-4-carbon')?.defaultEffort, 'medium');
+        expect(
+          AntigravityModels.of('gemini-4-hydrogen')?.defaultEffort,
+          'medium',
+        );
+        expect(AntigravityModels.of('claude-opus-5-5')?.defaultEffort, 'medium');
+        expect(
+          AntigravityModels.of('claude-sonnet-5-5')?.defaultEffort,
+          'medium',
+        );
+        expect(AntigravityModels.preferredFastModel.id, 'gemini-4-hydrogen');
+
+        // Simulate consumer agy 1.5.20 `models` output (Enterprise models absent).
+        AntigravityModels.updateFromJson(const {
+          'command': {
+            'data': {
+              'models': [
+                {'id': 'gemini-4-neon-high', 'label': 'Gemini 4 Neon (High)'},
+                {'id': 'gemini-4-neon-low', 'label': 'Gemini 4 Neon (Low)'},
+                {'id': 'gemini-4-hydrogen-high', 'label': 'Gemini 4 Hydrogen (High)'},
+                {'id': 'gemini-4-hydrogen-medium', 'label': 'Gemini 4 Hydrogen (Medium)'},
+                {'id': 'gemini-4-hydrogen-low', 'label': 'Gemini 4 Hydrogen (Low)'},
+                {'id': 'claude-opus-5-5-medium', 'label': 'Claude Opus 5.5 (Medium)'},
+                {'id': 'claude-opus-5-5-high', 'label': 'Claude Opus 5.5 (High)'},
+              ],
+            },
+          },
+        });
+
+        expect(AntigravityModels.of('gemini-3.8-flash'), isNull);
+        final migrated = AntigravityModels.resolveFastModel(
+          '@antigravity-cli/gemini-3.8-flash-low',
+        );
+        expect(migrated.model.id, 'gemini-4-hydrogen');
+        expect(migrated.effort, 'low');
+
+        final defaultFast = AntigravityModels.resolveFastModel(null);
+        expect(defaultFast.model.id, 'gemini-4-hydrogen');
+        expect(defaultFast.effort, 'low');
+
+        // Historical / Enterprise models remain attributable & labeled even
+        // after consumer refresh drops them from `current`.
+        expect(AntigravityModels.isAntigravityModel('gemini-3.8-flash-high'), isTrue);
+        expect(AntigravityModels.isAntigravityModel('gemini-4-argon-high'), isTrue);
+        expect(AntigravityModels.isAntigravityModel('gemini-3.7-flash-high'), isTrue);
+        expect(AntigravityModels.isAntigravityModel('gemini-3.6-flash-medium'), isTrue);
+        expect(AntigravityModels.isAntigravityModel('gemini-3.1-pro-high'), isTrue);
+        expect(AntigravityModels.labelOf('gemini-3.8-flash'), 'Gemini 3.8 Flash');
+      },
+    );
 
     test(
       'ClaudeCodeKernel exposes agy 1.5.10 context windows and emits UsageReported immediately on switch',
@@ -195,15 +259,15 @@ void main() {
             .optionsFor('@antigravity-cli/gemini-4-neon')
             .map((o) => o.label)
             .toList();
-        expect(neonContexts, ['256K', '512K（强制）']);
+        expect(neonContexts, ['256K', '512K', '1M']);
 
         final carbonContexts = kernel.contextSize
             .optionsFor('@antigravity-cli/gemini-4-carbon')
             .map((o) => o.label)
             .toList();
-        expect(carbonContexts, ['256K', '512K（强制）']);
+        expect(carbonContexts, ['256K', '512K', '1M']);
 
-        // Forcing 512K on Gemini 4 Neon updates contextWindow immediately.
+        // Selecting 512K and 1M on Gemini 4 Neon updates contextWindow immediately.
         kernel.model.select('@antigravity-cli/gemini-4-neon');
         kernel.contextSize.select('@antigravity-cli/gemini-4-neon', '512000');
         await Future<void>.delayed(Duration.zero);
@@ -211,11 +275,17 @@ void main() {
         expect(kernel.contextWindow, 512000);
         expect(reported.last.usage.window, 512000);
 
+        kernel.contextSize.select('@antigravity-cli/gemini-4-neon', '1000000');
+        await Future<void>.delayed(Duration.zero);
+        expect(kernel.contextSize.selected, '1000000');
+        expect(kernel.contextWindow, 1000000);
+        expect(reported.last.usage.window, 1000000);
+
         final argonContexts = kernel.contextSize
             .optionsFor('@antigravity-cli/gemini-4-argon')
             .map((o) => o.label)
             .toList();
-        expect(argonContexts, ['256K', '512K', '900K']);
+        expect(argonContexts, ['256K', '512K', '900K', '1M']);
 
         final gptContexts = kernel.contextSize
             .optionsFor('@antigravity-cli/gpt-oss-120b')
@@ -248,6 +318,116 @@ void main() {
         expect(kernel.contextWindow, 900000);
         expect(reported, isNotEmpty);
         expect(reported.last.usage.window, 900000);
+      },
+    );
+
+    test(
+      'dynamic models persist to GlobalStorage cache, enrich from quota maxTokens, and notify ClaudeCodeKernel live',
+      () async {
+        final tmp = await Directory.systemTemp.createTemp('agy_model_cache_');
+        addTearDown(() async {
+          AntigravityModels.resetForTesting();
+          await _deleteWithRetry(tmp);
+        });
+        AntigravityModels.resetForTesting();
+
+        final storagePath = p.join(tmp.path, 'storage.json');
+        final storage = GlobalStorage(storagePath);
+        await storage.load();
+        addTearDown(storage.dispose);
+        AntigravityModels.cache = storage;
+
+        final previousCore = ClaudeCore.current;
+        ClaudeCore.current = () => ClaudeCore.antigravity;
+        addTearDown(() => ClaudeCore.current = previousCore);
+
+        final kernel = ClaudeCodeKernel(
+          KernelDescriptor(
+            id: antigravityBuiltinProviderId,
+            label: 'Antigravity',
+            icon: Icons.rocket_launch_rounded,
+            description: 'Antigravity CLI',
+            create: (_) => throw UnimplementedError(),
+          ),
+          const KernelContext(cwd: '/tmp'),
+          providers: ModelProviders.memory(),
+          start: (_) async => throw UnimplementedError(),
+        );
+        addTearDown(kernel.dispose);
+
+        var infoChangedCount = 0;
+        final sub = kernel.events.listen((e) {
+          if (e is KernelInfoChanged) infoChangedCount++;
+        });
+        addTearDown(sub.cancel);
+
+        // Simulate live `agy models` discovering a brand-new future model and a
+        // 250K-capped model not hardcoded in `defaults`.
+        AntigravityModels.updateFromJson(const {
+          'command': {
+            'data': {
+              'models': [
+                {'id': 'gemini-5-nova-high', 'label': 'Gemini 5 Nova (High)'},
+                {'id': 'gemini-5-nova-medium', 'label': 'Gemini 5 Nova (Medium)'},
+                {'id': 'gemini-5-nova-low', 'label': 'Gemini 5 Nova (Low)'},
+                {'id': 'claude-opus-4-6-thinking', 'label': 'Claude Opus 4.6 (Thinking)'},
+              ],
+            },
+          },
+        });
+        await Future<void>.delayed(Duration.zero);
+
+        expect(infoChangedCount, greaterThan(0));
+        expect(
+          kernel.model.options.map((o) => o.id).toList(),
+          [
+            '@antigravity-cli/gemini-5-nova',
+            '@antigravity-cli/claude-opus-4-6-thinking',
+          ],
+        );
+
+        // Enrich with real upstream `maxTokens` / `maxOutputTokens` from quota API.
+        AntigravityModels.updateMetadataFromQuotas(const [
+          AntigravityModelQuota(
+            name: 'gemini-5-nova-high',
+            percentage: 100,
+            maxTokens: 1048576,
+            maxOutputTokens: 262144,
+          ),
+          AntigravityModelQuota(
+            name: 'claude-opus-4-6-thinking',
+            percentage: 100,
+            maxTokens: 250000,
+            maxOutputTokens: 64000,
+          ),
+        ]);
+        await Future<void>.delayed(Duration.zero);
+
+        final nova = AntigravityModels.of('gemini-5-nova')!;
+        expect(nova.contextOptions, [256000, 512000, 1000000]);
+        expect(nova.maxContextTokens, 1048576);
+        expect(nova.maxOutputTokens, 262144);
+        expect(nova.description, startsWith('1M context'));
+
+        final opus46 = AntigravityModels.of('claude-opus-4-6-thinking')!;
+        expect(opus46.contextOptions, [250000]);
+        expect(opus46.defaultContext, 250000);
+        expect(opus46.contextOptionLabel('250K', 250000), '250K（官方固定）');
+
+        // Verify cold-start restore from GlobalStorage cache without live CLI.
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        final storage2 = GlobalStorage(storagePath);
+        await storage2.load();
+        addTearDown(storage2.dispose);
+        AntigravityModels.resetForTesting();
+        expect(AntigravityModels.of('gemini-5-nova'), isNull);
+
+        AntigravityModels.cache = storage2;
+        expect(AntigravityModels.hasFetchedLive, isFalse);
+        expect(
+          AntigravityModels.current.map((m) => m.id).toList(),
+          ['gemini-5-nova', 'claude-opus-4-6-thinking'],
+        );
       },
     );
   });
@@ -323,6 +503,41 @@ void main() {
         hydrogenEnv.containsKey('AGY_CLI_AUTO_COMPACT_OVERRIDE'),
         isFalse,
       );
+
+      final loweredEnv = AntigravityTransport.buildProcessEnvironment(
+        baseEnvironment: const {'PATH': '/usr/bin'},
+        model: 'gemini-4-neon',
+        maxContextTokens: 128000,
+      );
+      expect(loweredEnv['AGY_CLI_AUTO_COMPACT_OVERRIDE'], '128000');
+
+      // 1M context passes AGY_CLI_AUTO_COMPACT_OVERRIDE=1000000 without emitting
+      // an invalid `"contextWindow":"1M"` preset to `--settings`.
+      final neon1mArgs = AntigravityTransport.buildCliArguments(
+        model: 'gemini-4-neon',
+        effort: 'high',
+        permissionMode: 'default',
+        maxContextTokens: 1000000,
+      );
+      expect(
+        neon1mArgs.any((arg) => arg.startsWith('--settings=')),
+        isFalse,
+      );
+      final neon1mEnv = AntigravityTransport.buildProcessEnvironment(
+        baseEnvironment: const {'PATH': '/usr/bin'},
+        model: 'gemini-4-neon',
+        maxContextTokens: 1000000,
+      );
+      expect(neon1mEnv['AGY_CLI_AUTO_COMPACT_OVERRIDE'], '1000000');
+
+      // Argon at 1M keeps its highest native 900K preset alongside 1M override.
+      final argon1mArgs = AntigravityTransport.buildCliArguments(
+        model: 'gemini-4-argon',
+        effort: 'high',
+        permissionMode: 'default',
+        maxContextTokens: 1000000,
+      );
+      expect(argon1mArgs, contains('--settings={"contextWindow":"900K"}'));
     });
 
     test('convertAgyUsage handles both legacy inclusive and current exclusive agy usage payloads', () {
@@ -481,6 +696,48 @@ void main() {
       expect(bashMapped.name, 'Bash');
       expect(bashMapped.input['command'], 'pnpm run dev:docs');
       expect(bashMapped.input['description'], 'Start docs server');
+
+      final stepsMapped = AntigravityTransport.mapTool(
+        'update_steps',
+        {
+          'steps': [
+            {'title': 'Inspect CLI flags', 'status': 'done'},
+            {'title': 'Update Ayte models', 'status': 'in_progress'},
+            {'title': 'Optional cleanup', 'status': 'skipped'},
+            {'title': 'Broken check', 'status': 'failed'},
+            {'title': 'Run tests', 'status': 'pending'},
+          ],
+        },
+        'OK',
+      );
+      expect(stepsMapped.name, 'TodoWrite');
+      expect(stepsMapped.input['todos'], [
+        {
+          'content': 'Inspect CLI flags',
+          'status': 'completed',
+          'activeForm': 'Inspect CLI flags',
+        },
+        {
+          'content': 'Update Ayte models',
+          'status': 'in_progress',
+          'activeForm': 'Update Ayte models',
+        },
+        {
+          'content': 'Optional cleanup (skipped)',
+          'status': 'completed',
+          'activeForm': 'Optional cleanup',
+        },
+        {
+          'content': 'Broken check (failed)',
+          'status': 'pending',
+          'activeForm': 'Broken check',
+        },
+        {
+          'content': 'Run tests',
+          'status': 'pending',
+          'activeForm': 'Run tests',
+        },
+      ]);
     });
   });
 
@@ -3140,14 +3397,19 @@ Future<void> main(List<String> args) async {
         contains(p.windows.join(homeDir.path, '.gemini', 'bin', 'agy.exe')),
       );
 
-      // Explicit empty Path must not fall back to host PATH.
+      // Explicit empty Path must not fall back to host PATH, and prioritizes
+      // official `~/.local/bin` before legacy `~/.gemini/bin`.
       final homeOnlyCandidates = LocalAntigravity.candidatesForTesting({
         'Path': '',
         'Home': homeDir.path,
       }, forceWindows: true);
       expect(
         homeOnlyCandidates.first,
-        p.windows.join(homeDir.path, '.gemini', 'bin', 'agy.exe'),
+        p.windows.join(homeDir.path, '.local', 'bin', 'agy.exe'),
+      );
+      expect(
+        homeOnlyCandidates,
+        contains(p.windows.join(homeDir.path, '.gemini', 'bin', 'agy.exe')),
       );
       expect(
         LocalAntigravity.candidatesForTesting({

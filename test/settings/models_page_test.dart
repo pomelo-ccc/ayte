@@ -7,6 +7,7 @@ import 'package:baocode/ide/ide_hover.dart';
 import 'package:baocode/ide/ide_button.dart';
 import 'package:baocode/ide/ide_back_button.dart';
 import 'package:baocode/ide/ide_spinning.dart';
+import 'package:baocode/kernel/antigravity/antigravity_cli.dart';
 import 'package:baocode/kernel/claude_code/claude_core_setting.dart';
 import 'package:baocode/kernel/claude_code/claude_haiku.dart';
 import 'package:baocode/models/codex/codex_service.dart';
@@ -246,7 +247,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Automatic'));
     await tester.pumpAndSettle();
-    expect(find.text('Antigravity CLI · Gemini 3.8 Flash'), findsNothing);
+    expect(find.text('Antigravity CLI · Gemini 4 Hydrogen'), findsNothing);
   });
 
   testWidgets('on Antigravity core the built-in provider is offered in '
@@ -263,7 +264,26 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Automatic'));
     await tester.pumpAndSettle();
-    expect(find.text('Antigravity CLI · Gemini 3.8 Flash'), findsOneWidget);
+    expect(find.text('Antigravity CLI · Gemini 4 Hydrogen'), findsOneWidget);
+    await tester.tapAt(Offset.zero);
+    await tester.pumpAndSettle();
+
+    // Dynamic `agy models` updates rebuild Settings → Models live without reopen.
+    addTearDown(AntigravityModels.resetForTesting);
+    AntigravityModels.updateFromJson(const {
+      'command': {
+        'data': {
+          'models': [
+            {'id': 'gemini-5-nova-high', 'label': 'Gemini 5 Nova (High)'},
+            {'id': 'gemini-5-nova-low', 'label': 'Gemini 5 Nova (Low)'},
+          ],
+        },
+      },
+    });
+    await tester.pump();
+    await tester.tap(find.text('Automatic'));
+    await tester.pumpAndSettle();
+    expect(find.text('Antigravity CLI · Gemini 5 Nova'), findsOneWidget);
   });
 
   testWidgets('a long model id shows whole, its context window after it '

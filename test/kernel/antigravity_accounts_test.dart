@@ -210,6 +210,115 @@ void main() {
     });
 
     test(
+      'agy 1.5.20 quota pools: orchestrator-neon maps to gemini, carbon/argon fall back to unified gemini group, and disabled 5h buckets do not mask exhausted weekly quota',
+      () {
+        expect(
+          AntigravityQuotaPool.ofModel('gemini-pro-orchestrator-neon'),
+          AntigravityQuotaPool.gemini,
+        );
+        expect(
+          AntigravityQuotaPool.ofModel('gemini-pro-orchestrator'),
+          AntigravityQuotaPool.carbon,
+        );
+        expect(
+          AntigravityQuotaPool.ofModel('gemini-pro-orchestrator-argon'),
+          AntigravityQuotaPool.argon,
+        );
+
+        final quota = AntigravityQuotaData.fromJson({
+          'last_updated': 1796000000,
+          'models': [
+            {
+              'name': 'gemini-4-carbon-high',
+              'percentage': 100,
+              'percentage_known': true,
+            },
+            {
+              'name': 'gemini-4-argon-high',
+              'percentage': 100,
+              'percentage_known': true,
+            },
+          ],
+          'quota_groups': [
+            {
+              'display_name': 'Gemini Models',
+              'buckets': [
+                {
+                  'bucket_id': 'gemini-weekly',
+                  'window': 'weekly',
+                  'remaining_fraction': 0.49,
+                  'reset_time': '2026-12-03T06:57:20Z',
+                },
+                {
+                  'bucket_id': 'gemini-5h',
+                  'window': '5h',
+                  'remaining_fraction': 0.95,
+                  'reset_time': '2026-12-01T06:18:59Z',
+                },
+              ],
+            },
+            {
+              'display_name': 'Claude and GPT models',
+              'buckets': [
+                {
+                  'bucket_id': '3p-weekly',
+                  'window': 'weekly',
+                  'remaining_fraction': 0.0,
+                  'reset_time': '2026-12-03T08:46:29Z',
+                },
+                {
+                  'bucket_id': '3p-5h',
+                  'window': '5h',
+                  'disabled': true,
+                  'remaining_fraction': 1.0,
+                },
+              ],
+            },
+          ],
+        });
+
+        // Disabled flag round-trips JSON.
+        final roundTripped = AntigravityQuotaData.fromJson(quota.toJson());
+        expect(
+          roundTripped.quotaGroups![1].buckets[1].disabled,
+          isTrue,
+        );
+
+        // Carbon & Orchestrator fall back to unified Gemini Models group (49%).
+        expect(quota.effectivePercentageForModel('gemini-4-neon'), 49);
+        expect(quota.effectivePercentageForModel('gemini-4-carbon'), 49);
+        expect(
+          quota.effectivePercentageForModel('gemini-pro-orchestrator-neon'),
+          49,
+        );
+        expect(
+          quota.effectivePercentageForModel('gemini-pro-orchestrator'),
+          49,
+        );
+        expect(
+          quota.effectivePercentageForModel('gemini-4-argon'),
+          49,
+        );
+
+        // Disabled 3p-5h bucket does not mask 0% 3p-weekly.
+        expect(quota.effectivePercentageForModel('claude-opus-5-5'), 0);
+
+        // poolDisplays(fiveHour) shows Gemini 95%, Third-Party falls back to
+        // active weekly 0% ('周'), and no phantom Carbon/Argon cards appear.
+        final fiveHour = quota.poolDisplays(AntigravityQuotaWindow.fiveHour);
+        expect(
+          fiveHour
+              .map((d) => (d.pool, d.percentage, d.windowLabel))
+              .toList(),
+          [
+            (AntigravityQuotaPool.gemini, 95, null),
+            (AntigravityQuotaPool.thirdParty, 0, '周'),
+          ],
+        );
+      },
+    );
+
+    test(
       'extractOAuthClientPairsFromText ignores bogus binary symbols and pairs 1071 enterprise client first',
       () {
         final domain = ['.apps', 'googleusercontent', 'com'].join('.');
