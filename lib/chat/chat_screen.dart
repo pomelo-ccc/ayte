@@ -53,6 +53,7 @@ import 'panels/goal_panel.dart';
 import 'panels/queue_panel.dart';
 import 'panels/reply_suggestion_bar.dart';
 import 'panels/reset_credits_hint.dart';
+import 'panels/todo_panel.dart';
 import 'side_panel/file_link.dart';
 import 'side_panel/file_open.dart';
 import 'stop_confirmation.dart';
@@ -1836,6 +1837,17 @@ class _ChatScreenState extends State<ChatScreen>
               onRemove: _session.cancelQueued,
             ),
             _ => null,
+          },
+        ),
+        // Live step / todo checklist pinned above the composer.
+        _PanelSlot(
+          child: switch (_session.activeTodos) {
+            final todos? => TodoPanel(
+              items: todos.items,
+              working: todos.working,
+              onDismiss: _session.dismissTodos,
+            ),
+            null => null,
           },
         ),
         _activityStrip(),

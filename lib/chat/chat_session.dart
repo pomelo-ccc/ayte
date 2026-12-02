@@ -20,6 +20,7 @@ import 'open_editor.dart';
 import 'reply_suggestions.dart';
 import 'review/change_review.dart';
 import 'review/review_store.dart';
+import 'widgets/tool_call_row.dart' show TodoItem, todoItems;
 
 /// Opens the review of a project's changes (see [ChangeReview.open]).
 typedef ChangeReviewOpener = Future<ChangeReview?> Function(
@@ -907,6 +908,48 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   void dismissGoal() {
     if (goal == null) return;
     _dismissedGoal = _transcript.goal;
+    notifyListeners();
+  }
+
+  /// The latest todo/step checklist written in the current turn (`update_steps`
+  /// or `TodoWrite`), shown docked above the composer while the turn runs or
+  /// while unfinished items remain; auto-hides once all items finish and the
+  /// turn ends, or when dismissed via [dismissTodos].
+  ({String id, List<TodoItem> items, bool working})? get activeTodos {
+    final latest = _latestTurnTodos;
+    if (latest == null || latest.id == _dismissedTodosId) return null;
+    final allDone = latest.items.every((item) => item.status == 'completed');
+    if (!isStreaming && allDone) return null;
+    return (id: latest.id, items: latest.items, working: isStreaming);
+  }
+
+  String? _dismissedTodosId;
+
+  ({String id, List<TodoItem> items})? get _latestTurnTodos => _cached(
+    #latestTurnTodos,
+    () {
+      for (var i = _transcript.length - 1; i >= 0; i--) {
+        final item = _transcript.itemAt(i);
+        if (item is UserMessageItem && !item.queued) break;
+        if (item is ToolCallItem &&
+            item.kind == ToolKind.todo &&
+            item.status != ToolStatus.failed) {
+          final todos = todoItems(item.tool, item.input, item.output);
+          if (todos != null && todos.isNotEmpty) {
+            return (value: (id: _transcript.idAt(i) ?? '$i', items: todos));
+          }
+        }
+      }
+      return (value: null);
+    },
+  ).value;
+
+  /// Hides the current [activeTodos] checklist; a subsequent checklist update
+  /// with a new tool call ID shows again.
+  void dismissTodos() {
+    final latest = _latestTurnTodos;
+    if (latest == null) return;
+    _dismissedTodosId = latest.id;
     notifyListeners();
   }
 

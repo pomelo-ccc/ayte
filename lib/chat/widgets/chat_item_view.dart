@@ -323,10 +323,9 @@ bool isStep(ChatItem item) => switch (item) {
 };
 
 /// Whether a step is open unless opened or closed by hand: a thought while
-/// it streams. Tool calls stay closed (opening and closing as they start
-/// and end would flicker): a picture's shows small after its line.
+/// it streams. Tool calls (including todo updates, whose latest list stays
+/// docked in `TodoPanel` above the composer) stay closed by default.
 bool defaultExpanded(ChatItem item) => switch (item) {
   ThinkingItem(:final streaming) => streaming,
-  ToolCallItem(kind: ToolKind.todo) => true,
   _ => false,
 };
