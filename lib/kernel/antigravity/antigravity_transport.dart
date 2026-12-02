@@ -751,7 +751,11 @@ class AntigravityTransport implements ClaudeCodeTransport {
             _writeMcpConfig();
           }
           final currentSettingsJson = jsonEncode(
-            buildSessionSettings(launch, switches: _switches),
+            buildSessionSettings(
+              launch,
+              switches: _switches,
+              model: _model,
+            ),
           );
           if (_activeTurn == null &&
               _process != null &&
@@ -1704,6 +1708,8 @@ class AntigravityTransport implements ClaudeCodeTransport {
   static Map<String, Object?> buildSessionSettings(
     ClaudeLaunch launch, {
     ExtensionSwitches? switches,
+    String? model,
+    AntigravityOrchestratorConfig? orchestrator,
   }) {
     final activeSwitches = switches ?? launch.switches;
     final allow = <String>[];
@@ -1746,12 +1752,19 @@ class AntigravityTransport implements ClaudeCodeTransport {
       }
     }
 
-    if (allow.isEmpty && deny.isEmpty) return const {};
+    final orchJson =
+        (model != null && AntigravityModels.isOrchestratorModel(model))
+        ? (orchestrator ?? AntigravityOrchestratorSetting.current()).toCliJson()
+        : const <String, String>{};
+
+    if (allow.isEmpty && deny.isEmpty && orchJson.isEmpty) return const {};
     return {
-      'permissions': {
-        if (allow.isNotEmpty) 'allow': allow,
-        if (deny.isNotEmpty) 'deny': deny,
-      },
+      if (allow.isNotEmpty || deny.isNotEmpty)
+        'permissions': {
+          if (allow.isNotEmpty) 'allow': allow,
+          if (deny.isNotEmpty) 'deny': deny,
+        },
+      if (orchJson.isNotEmpty) 'orchestrator': orchJson,
     };
   }
 
@@ -1865,7 +1878,11 @@ class AntigravityTransport implements ClaudeCodeTransport {
     readable: launch.readable,
     sessionConfigDir: _sessionConfigDir?.path,
     tempImageRootDir: _tempImageRootDir?.path,
-    extraSettings: buildSessionSettings(launch, switches: _switches),
+    extraSettings: buildSessionSettings(
+      launch,
+      switches: _switches,
+      model: _model,
+    ),
   );
 
   Future<T> _trackSpawn<T>(Future<T> future) {
@@ -2165,7 +2182,7 @@ class AntigravityTransport implements ClaudeCodeTransport {
   Future<({Process process, bool reused})?> _ensureProcessImpl() async {
     if (_closed) return null;
     final currentSettingsJson = jsonEncode(
-      buildSessionSettings(launch, switches: _switches),
+      buildSessionSettings(launch, switches: _switches, model: _model),
     );
     if (_process != null &&
         !_needsAccountRespawn &&
@@ -2207,7 +2224,7 @@ class AntigravityTransport implements ClaudeCodeTransport {
     }
 
     final latestSettingsJson = jsonEncode(
-      buildSessionSettings(launch, switches: _switches),
+      buildSessionSettings(launch, switches: _switches, model: _model),
     );
     final args = _buildArguments();
     final procEnv = buildProcessEnvironment(

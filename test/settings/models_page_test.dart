@@ -286,6 +286,59 @@ void main() {
     expect(find.text('Antigravity CLI · Gemini 5 Nova'), findsOneWidget);
   });
 
+  testWidgets(
+    'on Antigravity core Orchestrator planner and executor models can be configured and reset',
+    (tester) async {
+      final previousCore = ClaudeCore.current;
+      final prevCurrent = AntigravityOrchestratorSetting.current;
+      final prevSave = AntigravityOrchestratorSetting.save;
+      ClaudeCore.current = () => ClaudeCore.antigravity;
+      AntigravityModels.resetForTesting();
+      var saved = const AntigravityOrchestratorConfig();
+      AntigravityOrchestratorSetting.current = () => saved;
+      AntigravityOrchestratorSetting.save = (next) async => saved = next;
+      addTearDown(() {
+        ClaudeCore.current = previousCore;
+        AntigravityOrchestratorSetting.current = prevCurrent;
+        AntigravityOrchestratorSetting.save = prevSave;
+        AntigravityModels.resetForTesting();
+      });
+
+      await pump(tester);
+      expect(find.text('Antigravity Orchestrator'), findsOneWidget);
+      expect(find.text('Default (by Orchestrator)'), findsOneWidget);
+      expect(find.text('Default (Gemini 4 Hydrogen)'), findsOneWidget);
+
+      // Pick Planner: Claude Opus 5.5 -> High.
+      await tester.tap(find.text('Default (by Orchestrator)'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Claude Opus 5.5').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('High').last);
+      await tester.pumpAndSettle();
+      expect(saved.planner, 'Claude Opus 5.5 (High)');
+      expect(find.text('Claude Opus 5.5 (High)'), findsOneWidget);
+
+      // Pick Executor: Claude Sonnet 5.5 -> Medium.
+      await tester.tap(find.text('Default (Gemini 4 Hydrogen)'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Claude Sonnet 5.5').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Medium').last);
+      await tester.pumpAndSettle();
+      expect(saved.executor, 'Claude Sonnet 5.5 (Medium)');
+      expect(find.text('Claude Sonnet 5.5 (Medium)'), findsOneWidget);
+
+      // Reset Planner back to default.
+      await tester.tap(find.text('Claude Opus 5.5 (High)'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Default (by Orchestrator)').last);
+      await tester.pumpAndSettle();
+      expect(saved.planner, isNull);
+      expect(saved.executor, 'Claude Sonnet 5.5 (Medium)');
+    },
+  );
+
   testWidgets('a long model id shows whole, its context window after it '
       '(#246)', (tester) async {
     tester.view.physicalSize = const Size(1400, 900);

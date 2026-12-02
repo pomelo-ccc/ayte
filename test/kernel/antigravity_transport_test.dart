@@ -540,6 +540,82 @@ void main() {
       expect(argon1mArgs, contains('--settings={"contextWindow":"900K"}'));
     });
 
+    test(
+      'AntigravityOrchestratorSetting resolves exact agy labels and wires --settings orchestrator only on Orchestrator models',
+      () {
+        addTearDown(AntigravityModels.resetForTesting);
+        AntigravityModels.resetForTesting();
+
+        expect(
+          AntigravityModels.orchestratorPlannerModels.map((m) => m.id).toList(),
+          ['gemini-4-neon', 'gemini-4-carbon', 'claude-opus-5-5'],
+        );
+        expect(
+          AntigravityModels.orchestratorExecutorModels.map((m) => m.id).toList(),
+          ['gemini-4-hydrogen', 'gemini-4-neon', 'claude-sonnet-5-5'],
+        );
+
+        // Both slug and label inputs normalize to exact agy 1.5.20 labels.
+        final parsedFromSlugs = AntigravityOrchestratorSetting.parse(const {
+          'planner': 'gemini-4-neon-xhigh',
+          'executor': 'claude-sonnet-5-5-medium',
+        });
+        expect(parsedFromSlugs.planner, 'Gemini 4 Neon (XHigh)');
+        expect(parsedFromSlugs.executor, 'Claude Sonnet 5.5 (Medium)');
+        expect(parsedFromSlugs.toCliJson(), {
+          'planner': 'Gemini 4 Neon (XHigh)',
+          'executor': 'Claude Sonnet 5.5 (Medium)',
+        });
+
+        const launch = ClaudeLaunch(cwd: '/tmp');
+        const custom = AntigravityOrchestratorConfig(
+          planner: 'Claude Opus 5.5 (High)',
+          executor: 'Gemini 4 Hydrogen (Medium)',
+        );
+
+        // Standalone model omits orchestrator from --settings.
+        final standaloneSettings = AntigravityTransport.buildSessionSettings(
+          launch,
+          model: 'gemini-4-neon',
+          orchestrator: custom,
+        );
+        expect(standaloneSettings.containsKey('orchestrator'), isFalse);
+
+        // Orchestrator model emits exact label payload into --settings.
+        final orchSettings = AntigravityTransport.buildSessionSettings(
+          launch,
+          model: 'gemini-pro-orchestrator-neon',
+          orchestrator: custom,
+        );
+        expect(orchSettings['orchestrator'], {
+          'planner': 'Claude Opus 5.5 (High)',
+          'executor': 'Gemini 4 Hydrogen (Medium)',
+        });
+
+        final orchArgs = AntigravityTransport.buildCliArguments(
+          model: 'gemini-pro-orchestrator-neon',
+          effort: null,
+          permissionMode: 'default',
+          maxContextTokens: 256000,
+          extraSettings: orchSettings,
+        );
+        expect(
+          orchArgs,
+          contains(
+            '--settings={"orchestrator":{"planner":"Claude Opus 5.5 (High)","executor":"Gemini 4 Hydrogen (Medium)"}}',
+          ),
+        );
+
+        // Empty/default orchestrator config omits orchestrator completely.
+        final defaultSettings = AntigravityTransport.buildSessionSettings(
+          launch,
+          model: 'gemini-pro-orchestrator-neon',
+          orchestrator: const AntigravityOrchestratorConfig(),
+        );
+        expect(defaultSettings, isEmpty);
+      },
+    );
+
     test('convertAgyUsage handles both legacy inclusive and current exclusive agy usage payloads', () {
       // Legacy agy format where input_tokens already includes cache_read_tokens
       // and total_tokens == input_tokens + output_tokens.

@@ -167,6 +167,9 @@ class _ModelsSettingsPageState extends State<ModelsSettingsPage> {
     _reveal();
     ModelsSettingsPage.reveal.addListener(_reveal);
     AntigravityModels.changes.addListener(_antigravityModelsChanged);
+    AntigravityOrchestratorSetting.changes?.addListener(
+      _antigravityModelsChanged,
+    );
     if (_follows) FeaturedUpstream.known.addListener(_relist);
     if (!Platform.environment.containsKey('FLUTTER_TEST') &&
         !AntigravityModels.hasFetchedLive &&
@@ -209,6 +212,9 @@ class _ModelsSettingsPageState extends State<ModelsSettingsPage> {
   void dispose() {
     ModelsSettingsPage.reveal.removeListener(_reveal);
     AntigravityModels.changes.removeListener(_antigravityModelsChanged);
+    AntigravityOrchestratorSetting.changes?.removeListener(
+      _antigravityModelsChanged,
+    );
     if (_follows) FeaturedUpstream.known.removeListener(_relist);
     super.dispose();
   }
@@ -363,6 +369,103 @@ class _ModelsSettingsPageState extends State<ModelsSettingsPage> {
     );
   }
 
+  Widget _orchestratorGroup(BuildContext context) {
+    final isZh = Localizations.localeOf(context).languageCode == 'zh';
+    final config = AntigravityOrchestratorSetting.current();
+    final planners = AntigravityModels.orchestratorPlannerModels;
+    final executors = AntigravityModels.orchestratorExecutorModels;
+
+    Future<void> update(AntigravityOrchestratorConfig next) async {
+      await AntigravityOrchestratorSetting.save(next);
+      if (mounted) setState(() {});
+    }
+
+    List<IdeMenuEntry> roleEntries({
+      required List<AntigravityModel> models,
+      required String? selectedLabel,
+      required String defaultText,
+      required ValueChanged<String?> onPick,
+    }) => [
+      IdeMenuAction(
+        defaultText,
+        checked: selectedLabel == null,
+        onSelected: () => onPick(null),
+      ),
+      if (models.isNotEmpty) const IdeMenuSeparator(),
+      for (final model in models)
+        if (model.effortLevels.isEmpty)
+          IdeMenuAction(
+            model.label,
+            checked: selectedLabel == model.label,
+            onSelected: () => onPick(model.label),
+          )
+        else
+          IdeMenuAction(
+            model.label,
+            checked:
+                selectedLabel != null &&
+                selectedLabel.startsWith('${model.label} ('),
+            submenu: [
+              for (final effort in model.effortLevels)
+                IdeMenuAction(
+                  AntigravityModels.effortDisplayName(effort),
+                  checked: selectedLabel == model.variantLabelFor(effort),
+                  onSelected: () => onPick(model.variantLabelFor(effort)),
+                ),
+            ],
+          ),
+    ];
+
+    final plannerDefault = isZh ? '默认（跟随所选 Orchestrator）' : 'Default (by Orchestrator)';
+    final executorDefault = isZh ? '默认（Gemini 4 Hydrogen）' : 'Default (Gemini 4 Hydrogen)';
+    final shownPlanner = config.planner ?? plannerDefault;
+    final shownExecutor = config.executor ?? executorDefault;
+
+    return SettingsGroup(
+      title: isZh ? 'Antigravity Orchestrator' : 'Antigravity Orchestrator',
+      children: [
+        SettingsRow(
+          label: isZh ? '规划模型（Planner）' : 'Orchestrator Model (Planner)',
+          description: isZh
+              ? '负责探索代码库、制定计划与审查进度（消费版 Pro / Ultra 生效；与执行模型及力度相同时直接单模型运行）'
+              : 'Plans tasks and reviews progress (Pro / Ultra; runs single-agent when identical to Executor)',
+          trailing: SettingsDropdown(
+            current: shownPlanner,
+            semanticLabel: context.l10n.modelsChoiceLabel(
+              isZh ? '规划模型（Planner）' : 'Orchestrator Model (Planner)',
+              shownPlanner,
+            ),
+            entries: () => roleEntries(
+              models: planners,
+              selectedLabel: config.planner,
+              defaultText: plannerDefault,
+              onPick: (label) => unawaited(update(config.copyWith(planner: label))),
+            ),
+          ),
+        ),
+        SettingsRow(
+          label: isZh ? '执行模型（Executor）' : 'Executor Model',
+          description: isZh
+              ? '负责代码检索、文件编辑、构建与测试执行'
+              : 'Runs searches, file edits, builds, and tests',
+          trailing: SettingsDropdown(
+            current: shownExecutor,
+            semanticLabel: context.l10n.modelsChoiceLabel(
+              isZh ? '执行模型（Executor）' : 'Executor Model',
+              shownExecutor,
+            ),
+            entries: () => roleEntries(
+              models: executors,
+              selectedLabel: config.executor,
+              defaultText: executorDefault,
+              onPick: (label) => unawaited(update(config.copyWith(executor: label))),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
   Widget _list(BuildContext context) {
     final l10n = context.l10n;
     // The newest such: one imported later takes the place of one before.
@@ -457,6 +560,8 @@ class _ModelsSettingsPageState extends State<ModelsSettingsPage> {
             _imageRow(context),
           ],
         ),
+        if (_providers.antigravityOffered && AntigravityModels.hasOrchestrator)
+          _orchestratorGroup(context),
         SettingsGroup(
           title: l10n.modelsProviders,
           children: [

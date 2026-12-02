@@ -591,10 +591,19 @@ void followSettingsFiles(SettingsFiles files) {
       }
     }
   };
-  // Settings → General → Antigravity CLI: custom executable path, cached
-  // live models, account metadata & core.
+  // Settings → General → Antigravity CLI: custom executable path, Orchestrator
+  // planner/executor overrides, cached live models, account metadata & core.
   AntigravityPathSetting.current = () => AntigravityPathSetting.parse(
     files.settings[AntigravityPathSetting.settingKey],
+  );
+  AntigravityOrchestratorSetting.current = () =>
+      AntigravityOrchestratorSetting.parse(
+        files.settings[AntigravityOrchestratorSetting.settingKey],
+      );
+  AntigravityOrchestratorSetting.changes = files.settings;
+  AntigravityOrchestratorSetting.save = (config) => files.settings.update(
+    AntigravityOrchestratorSetting.settingKey,
+    config.toSettingJson(),
   );
   AntigravityModels.cache = files.storage;
   ClaudeCore.antigravityInstalled = LocalAntigravity.installed;

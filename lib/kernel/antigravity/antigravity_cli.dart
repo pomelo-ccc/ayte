@@ -30,6 +30,84 @@ abstract final class AntigravityPathSetting {
   static String? Function() current = () => null;
 }
 
+/// Custom Planner & Executor overrides for Antigravity `Orchestrator`
+/// (`agy` v1.5.14+ `--settings={"orchestrator":{"planner":...,"executor":...}}`).
+class AntigravityOrchestratorConfig {
+  const AntigravityOrchestratorConfig({this.planner, this.executor});
+
+  /// Exact `agy` model label (e.g. `Gemini 4 Neon (High)`, `Claude Opus 5.5 (High)`).
+  final String? planner;
+
+  /// Exact `agy` model label (e.g. `Gemini 4 Hydrogen (Medium)`, `Claude Sonnet 5.5 (High)`).
+  final String? executor;
+
+  bool get isCustom =>
+      (planner != null && planner!.isNotEmpty) ||
+      (executor != null && executor!.isNotEmpty);
+
+  /// Normalized `--settings` payload using exact `agy` model labels (`agy` 1.5.20
+  /// matches `orchestrator.planner` and `orchestrator.executor` by label).
+  Map<String, String> toCliJson() => {
+    'planner': ?AntigravityModels.resolveOrchestratorCliLabel(planner),
+    'executor': ?AntigravityModels.resolveOrchestratorCliLabel(executor),
+  };
+
+  /// Value persisted to `settings.json`, or `null` when both roles use defaults.
+  Map<String, Object?>? toSettingJson() {
+    final map = toCliJson();
+    return map.isEmpty ? null : map;
+  }
+
+  AntigravityOrchestratorConfig copyWith({
+    Object? planner = _unset,
+    Object? executor = _unset,
+  }) => AntigravityOrchestratorConfig(
+    planner: identical(planner, _unset) ? this.planner : planner as String?,
+    executor: identical(executor, _unset) ? this.executor : executor as String?,
+  );
+
+  static const Object _unset = Object();
+
+  @override
+  bool operator ==(Object other) =>
+      other is AntigravityOrchestratorConfig &&
+      other.planner == planner &&
+      other.executor == executor;
+
+  @override
+  int get hashCode => Object.hash(planner, executor);
+}
+
+/// Settings → Models → Antigravity Orchestrator (`antigravity.orchestrator` in
+/// settings.json).
+abstract final class AntigravityOrchestratorSetting {
+  static const settingKey = 'antigravity.orchestrator';
+
+  static AntigravityOrchestratorConfig parse(Object? value) {
+    if (value is! Map) return const AntigravityOrchestratorConfig();
+    String? clean(Object? raw) => switch (raw) {
+      final String s when s.trim().isNotEmpty =>
+        AntigravityModels.resolveOrchestratorCliLabel(s.trim()) ?? s.trim(),
+      _ => null,
+    };
+    return AntigravityOrchestratorConfig(
+      planner: clean(value['planner']),
+      executor: clean(value['executor']),
+    );
+  }
+
+  /// The Orchestrator override set now: `main.dart` reads it from settings.json.
+  static AntigravityOrchestratorConfig Function() current = () =>
+      const AntigravityOrchestratorConfig();
+
+  /// Persists [config] to settings.json: `main.dart` wires this.
+  static Future<void> Function(AntigravityOrchestratorConfig config) save =
+      (_) async {};
+
+  /// Notifies listeners when `settings.json` updates.
+  static Listenable? changes;
+}
+
 /// Canonical reasoning effort tiers supported by `agy --effort`.
 const antigravityEffortOrder = ['low', 'medium', 'high', 'xhigh', 'max'];
 
@@ -49,6 +127,7 @@ class AntigravityModel {
     this.description = '',
     this.effortLevels = const [],
     this.defaultEffort,
+    this.variantLabels = const {},
     this.contextOptions = const [256000],
     this.defaultContext = 256000,
     this.maxContextTokens,
@@ -74,6 +153,17 @@ class AntigravityModel {
 
   /// Default effort level when [effortLevels] is non-empty.
   final String? defaultEffort;
+
+  /// Exact `agy` display labels per effort level (e.g. `{'xhigh': 'Gemini 4 Neon (XHigh)'}`),
+  /// populated from live `agy --output-format json models`.
+  final Map<String, String> variantLabels;
+
+  /// Exact `agy` label for [effort] (used by `--settings={"orchestrator":...}`).
+  String variantLabelFor(String effort) {
+    final normalized = effort.trim().toLowerCase();
+    return variantLabels[normalized] ??
+        '$label (${AntigravityModels.effortDisplayName(normalized)})';
+  }
 
   /// Selectable context window / auto-compact capacities (in tokens).
   final List<int> contextOptions;
@@ -491,6 +581,89 @@ abstract final class AntigravityModels {
         bareModelId(modelId);
   }
 
+  /// Canonical display label for a reasoning effort level in `agy` model names.
+  static String effortDisplayName(String effort) => switch (effort.toLowerCase()) {
+    'low' => 'Low',
+    'medium' => 'Medium',
+    'high' => 'High',
+    'xhigh' => 'XHigh',
+    'max' => 'Max',
+    final other => other,
+  };
+
+  /// Official eligible planner model family IDs for `Orchestrator` on consumer
+  /// plans (`agy` 1.5.14+).
+  static const List<String> orchestratorPlannerFamilyIds = [
+    'gemini-4-neon',
+    'gemini-4-carbon',
+    'claude-opus-5-5',
+  ];
+
+  /// Official eligible executor model family IDs for `Orchestrator` on consumer
+  /// plans (`agy` 1.5.14+).
+  static const List<String> orchestratorExecutorFamilyIds = [
+    'gemini-4-hydrogen',
+    'gemini-4-neon',
+    'claude-sonnet-5-5',
+  ];
+
+  /// Whether [model] is an Antigravity `Orchestrator` model.
+  static bool isOrchestratorModel(String? model) {
+    final bare = stripPrefix(model).trim().toLowerCase();
+    return bare.startsWith('gemini-pro-orchestrator');
+  }
+
+  /// Whether the active account offers at least one `Orchestrator` model.
+  static bool get hasOrchestrator =>
+      _current.any((m) => isOrchestratorModel(m.id));
+
+  /// Eligible planner models offered by the current account.
+  static List<AntigravityModel> get orchestratorPlannerModels => [
+    for (final id in orchestratorPlannerFamilyIds) ?of(id),
+  ];
+
+  /// Eligible executor models offered by the current account.
+  static List<AntigravityModel> get orchestratorExecutorModels => [
+    for (final id in orchestratorExecutorFamilyIds) ?of(id),
+  ];
+
+  /// Normalizes a planner or executor selection (either an exact `agy` label
+  /// like `Gemini 4 Carbon (Low)` or a slug like `gemini-4-carbon-low`) into
+  /// the exact `agy` label required by `--settings={"orchestrator":...}`.
+  static String? resolveOrchestratorCliLabel(String? raw) {
+    final trimmed = raw?.trim() ?? '';
+    if (trimmed.isEmpty) return null;
+    final bare = stripPrefix(trimmed).trim();
+    // Already an exact label like "Gemini 4 Carbon (Low)" or "Claude Opus 5.5 (High)".
+    if (_effortLabelSuffix.hasMatch(bare)) {
+      final base = bare.replaceFirst(_effortLabelSuffix, '').trim();
+      final match = _effortLabelSuffix.firstMatch(bare)!;
+      final effort = match.group(1)!.toLowerCase();
+      for (final pool in [_current, defaults]) {
+        for (final m in pool) {
+          if (m.label.toLowerCase() == base.toLowerCase()) {
+            return m.variantLabelFor(effort);
+          }
+        }
+      }
+      return bare;
+    }
+    // Slug form like "gemini-4-carbon-low" or "gemini-4-neon".
+    final (:familyId, :effort) = splitVariantId(bare);
+    final found = of(familyId) ?? _defaultOf(familyId);
+    if (found != null) {
+      if (effort != null) return found.variantLabelFor(effort);
+      if (found.effortLevels.contains('high')) {
+        return found.variantLabelFor('high');
+      }
+      if (found.defaultEffort case final def?) {
+        return found.variantLabelFor(def);
+      }
+      return found.label;
+    }
+    return bare;
+  }
+
   /// Returns the canonical `agy` `--settings` `contextWindow` string (`"256K"`,
   /// `"512K"`, or `"900K"`) when [tokens] matches a preset window.
   static String? presetContextWindowName(int tokens) =>
@@ -806,8 +979,13 @@ abstract final class AntigravityModels {
         return _FamilyBuilder(familyId: familyId, label: cleanLabel);
       });
       builder.rawVariantIds.add(rawId);
-      if (effort != null && !builder.efforts.contains(effort)) {
-        builder.efforts.add(effort);
+      if (effort != null) {
+        if (!builder.efforts.contains(effort)) {
+          builder.efforts.add(effort);
+        }
+        if (rawLabel.isNotEmpty) {
+          builder.variantLabels[effort] = rawLabel;
+        }
       }
     }
 
@@ -850,6 +1028,7 @@ abstract final class AntigravityModels {
           description: _describeWithContext(preset?.description, profile),
           effortLevels: multiEffort ? sortedEfforts : const [],
           defaultEffort: defaultEffort,
+          variantLabels: Map<String, String>.unmodifiable(b.variantLabels),
           contextOptions: profile.options,
           defaultContext: profile.defaultContext,
           maxContextTokens: profile.maxContextTokens,
@@ -872,6 +1051,7 @@ class _FamilyBuilder {
   final String label;
   final List<String> rawVariantIds = [];
   final List<String> efforts = [];
+  final Map<String, String> variantLabels = {};
 }
 
 /// Locates and inspects the Antigravity CLI (`agy`) on this machine.
