@@ -4,6 +4,7 @@ import '../automations/automation_service.dart' show AutomationRule;
 import '../automations/automations_view.dart';
 import '../canvas/infinite_canvas_view.dart';
 import '../chat/chat_session.dart';
+import '../chat/composer/composer_files.dart' show ComposerFile;
 import '../ide/ide_back_button.dart';
 import '../library/library_view.dart';
 import '../tasks/task_queue_service.dart' show WorktreeTask;
@@ -41,8 +42,9 @@ enum WorkspacePage {
       isZh ? '无人值守 Worktree 并行执行与审查合并' : 'Unattended Worktree tasks & review',
     WorkspacePage.automations =>
       isZh ? '定时 Cron 自动触发本地内核任务' : 'Scheduled Cron automation rules',
-    WorkspacePage.library =>
-      isZh ? '会话产物与本地 PDF / Office 文档即时预览' : 'Session artifacts & Office/PDF preview',
+    WorkspacePage.library => isZh
+        ? '知识沉淀、项目规范、会话产物与本地文档即时阅读与引用'
+        : 'Knowledge base, rules, session artifacts & doc reader',
     WorkspacePage.canvas =>
       isZh ? '2D 无限自由画布，编排笔记与可执行命令卡片' : '2D infinite canvas for notes & commands',
   };
@@ -100,7 +102,13 @@ class WorkspacePageView extends StatelessWidget {
                 style: TextStyle(color: AppColors.textMuted, fontSize: 13),
               ),
             )
-          : LibraryView(session: session!),
+          : LibraryView(
+              session: session!,
+              onReferenceInChat: (filePath) {
+                session!.draft.insertFiles([ComposerFile(filePath)]);
+                onClose();
+              },
+            ),
       WorkspacePage.canvas => InfiniteCanvasView(session: session),
     };
 

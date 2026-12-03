@@ -66,17 +66,27 @@ class ComposerDraft extends ChangeNotifier {
 
   /// A message to put back in, to be edited (a queued one taken back),
   /// taken by the composer that shows the draft, or by the next to.
-  ({String text, List<ImageAttachment> images})? get pendingMessage =>
-      _pendingMessage;
-  ({String text, List<ImageAttachment> images})? _pendingMessage;
+  ({String text, List<ImageAttachment> images, int? caretOffset})?
+  get pendingMessage => _pendingMessage;
+  ({String text, List<ImageAttachment> images, int? caretOffset})?
+  _pendingMessage;
 
-  void restore(String text, List<ImageAttachment> images) {
-    _pendingMessage = (text: text, images: images);
+  void restore(
+    String text,
+    List<ImageAttachment> images, {
+    int? caretOffset,
+  }) {
+    _pendingMessage = (
+      text: text,
+      images: images,
+      caretOffset: caretOffset,
+    );
     notifyListeners();
   }
 
   /// [pendingMessage], no longer pending.
-  ({String text, List<ImageAttachment> images})? takeMessage() {
+  ({String text, List<ImageAttachment> images, int? caretOffset})?
+  takeMessage() {
     final message = _pendingMessage;
     _pendingMessage = null;
     return message;

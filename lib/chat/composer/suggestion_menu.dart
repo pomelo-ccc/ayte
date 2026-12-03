@@ -29,7 +29,8 @@ List<SuggestionMatch> rankSuggestions(List<Suggestion> source, String query) {
       }
       scored.add((SuggestionMatch(suggestion, match.indexes), score));
     } else if (lowerQuery.isNotEmpty &&
-        suggestion.kind == SuggestionKind.command) {
+        (suggestion.kind == SuggestionKind.command ||
+            suggestion.kind == SuggestionKind.quickPrompt)) {
       final detailIdx = suggestion.detail.toLowerCase().indexOf(lowerQuery);
       if (detailIdx >= 0) {
         scored.add((

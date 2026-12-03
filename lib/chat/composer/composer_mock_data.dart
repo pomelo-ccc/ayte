@@ -1,9 +1,9 @@
 import 'package:flutter/material.dart';
 
 /// What a suggestion puts in: a file or folder, a /command, another
-/// conversation (see [Suggestion.session]), or a stash
-/// ([Suggestion.stash]).
-enum SuggestionKind { file, folder, command, session, stash }
+/// conversation (see [Suggestion.session]), a stash ([Suggestion.stash]),
+/// or a quick-ask prompt template ([SuggestionKind.quickPrompt]).
+enum SuggestionKind { file, folder, command, session, stash, quickPrompt }
 
 class Suggestion {
   const Suggestion({

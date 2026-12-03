@@ -697,8 +697,7 @@ class ComposerTokenChip extends StatelessWidget {
                 ],
               ),
               SuggestionKind.file => FileLabel(token.label, fontSize: 12),
-              // Stashes have tags of their own ([ComposerStashChip]).
-              SuggestionKind.stash => Text(
+              SuggestionKind.stash || SuggestionKind.quickPrompt => Text(
                 token.label,
                 style: TextStyle(color: AppColors.text, fontSize: 12),
               ),

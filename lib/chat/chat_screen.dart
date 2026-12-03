@@ -54,6 +54,8 @@ import 'panels/queue_panel.dart';
 import 'panels/reply_suggestion_bar.dart';
 import 'panels/reset_credits_hint.dart';
 import 'panels/todo_panel.dart';
+import 'quick_prompts/quick_prompt_bar.dart';
+import 'quick_prompts/quick_prompt_store.dart';
 import 'side_panel/file_link.dart';
 import 'side_panel/file_open.dart';
 import 'stop_confirmation.dart';
@@ -1851,6 +1853,25 @@ class _ChatScreenState extends State<ChatScreen>
           },
         ),
         _activityStrip(),
+        QuickPromptBar(
+          store: QuickPromptStore.instance,
+          projectRoot: _session.root,
+          canSend: _session.canSend,
+          onFill: (text, caretOffset) =>
+              _session.draft.restore(text, const [], caretOffset: caretOffset),
+          onSend: (text) => _session.send(
+            ComposerMessage(text: text),
+            editor: widget.openEditor,
+            from: UserPlace.computer,
+          ),
+          onManage: () => unawaited(
+            showQuickPromptManagerDialog(
+              context,
+              store: QuickPromptStore.instance,
+              projectRoot: _session.root,
+            ),
+          ),
+        ),
         ChatComposer(
           key: _composerKey,
           session: _session,

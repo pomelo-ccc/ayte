@@ -26,6 +26,7 @@ import '../floating/floating_layer.dart';
 import '../floating/floating_placement.dart';
 import '../floating/floating_registry.dart';
 import '../panels/context_usage_panel.dart';
+import '../quick_prompts/quick_prompt_store.dart';
 import '../../diagnostics/input_lag.dart';
 import '../../workspace/window_controls.dart';
 import '../widgets/context_meter.dart';
@@ -1033,13 +1034,16 @@ class ChatComposerState extends State<ChatComposer>
       images: _pool.keys.toSet(),
     );
     final end = _controller.length;
+    final targetCaret = message.caretOffset == null
+        ? end + content.length
+        : end + message.caretOffset!.clamp(0, content.length);
     _controller
       ..breakUndo()
       ..replace(
         end,
         end,
         content,
-        selection: TextSelection.collapsed(offset: end + content.length),
+        selection: TextSelection.collapsed(offset: targetCaret),
       )
       ..breakUndo();
     _focusNode.requestFocus();
@@ -1204,6 +1208,11 @@ class ChatComposerState extends State<ChatComposer>
           if (vocabulary.suggestFiles case final suggest?) {
             unawaited(_lookUpFiles(trigger, suggest));
           }
+        } else if (trigger.kind == SuggestionKind.quickPrompt) {
+          _matches = rankGroupedSuggestions(
+            _quickPromptSuggestions(),
+            trigger.query,
+          );
         } else {
           _matches =
               commands ??
@@ -1304,6 +1313,12 @@ class ChatComposerState extends State<ChatComposer>
       if (char == '/' && (i == 0 || isCommandStartBoundary(text[i - 1]))) {
         return _Trigger(SuggestionKind.command, i, query);
       }
+      if ((char == ';' || char == '；') &&
+          i > 0 &&
+          (text[i - 1] == ';' || text[i - 1] == '；') &&
+          (i - 1 == 0 || isCommandStartBoundary(text[i - 2]))) {
+        return _Trigger(SuggestionKind.quickPrompt, i - 1, query);
+      }
       if (i > 0 && !isBoundary(text[i - 1])) continue;
       if (char == '@' && mentions) {
         return _Trigger(SuggestionKind.file, i, query);
@@ -1360,6 +1375,24 @@ class ChatComposerState extends State<ChatComposer>
     if (trigger == null || index >= _matches.length) return;
     final suggestion = _matches[index].suggestion;
     final caret = _controller.selection.baseOffset;
+    if (suggestion.kind == SuggestionKind.quickPrompt) {
+      final resolved = QuickPromptTemplate.resolve(
+        suggestion.path ?? suggestion.label,
+      );
+      _controller
+        ..breakUndo()
+        ..replace(
+          trigger.start,
+          caret,
+          resolved.text,
+          selection: TextSelection.collapsed(
+            offset: trigger.start + resolved.caretOffset,
+          ),
+        )
+        ..breakUndo();
+      _focusNode.requestFocus();
+      return;
+    }
     final ComposerEmbed token;
     if (suggestion.kind == SuggestionKind.stash) {
       final stash = ComposerVocabulary.read(context).stash
@@ -2661,11 +2694,37 @@ class ChatComposerState extends State<ChatComposer>
     );
   }
 
+  List<Suggestion> _quickPromptSuggestions() {
+    final isZh = Localizations.localeOf(context).languageCode == 'zh';
+    final prompts = QuickPromptStore.instance.promptsFor(widget.session.root);
+    return [
+      for (final item in prompts)
+        Suggestion(
+          kind: SuggestionKind.quickPrompt,
+          label: item.label,
+          detail: item.prompt
+              .replaceAll(QuickPromptTemplate.cursorMarker, '')
+              .replaceAll(RegExp(r'\s+'), ' ')
+              .trim(),
+          icon: item.autoSend ? Codicons.zap : Codicons.edit,
+          group: item.scope == QuickPromptScope.project
+              ? (isZh ? '当前项目快捷发问' : 'Project Quick Prompts')
+              : (isZh ? '全局快捷发问' : 'Global Quick Prompts'),
+          id: item.id,
+          path: item.prompt,
+        ),
+    ];
+  }
+
   Widget _buildMenu(BuildContext context) {
+    final isZh = Localizations.localeOf(context).languageCode == 'zh';
     return SuggestionMenu(
-      title: _menuKind == SuggestionKind.file
-          ? context.l10n.composerMentions
-          : context.l10n.composerCommands,
+      title: switch (_menuKind) {
+        SuggestionKind.file => context.l10n.composerMentions,
+        SuggestionKind.quickPrompt =>
+          isZh ? '快捷发问（;;）' : 'Quick Prompts (;;)',
+        _ => context.l10n.composerCommands,
+      },
       matches: _matches,
       highlighted: _highlighted,
       onHighlight: (index) => setState(() => _highlighted = index),
@@ -3053,6 +3112,8 @@ class ChatComposerState extends State<ChatComposer>
         : 0;
     final dark = themeColors.dark;
     final rightTools = <Widget>[
+      if (widget.onSubmit == null)
+        _QuickPromptsToggleButton(store: QuickPromptStore.instance),
       if (permission != null && localizedPermission != null)
         ComposerPicker(
           iconOnly: true,
@@ -3172,6 +3233,60 @@ class ChatComposerState extends State<ChatComposer>
           ),
         ],
       ),
+    );
+  }
+}
+
+class _QuickPromptsToggleButton extends StatelessWidget {
+  const _QuickPromptsToggleButton({required this.store});
+
+  final QuickPromptStore store;
+
+  @override
+  Widget build(BuildContext context) {
+    final isZh = Localizations.localeOf(context).languageCode == 'zh';
+    return ListenableBuilder(
+      listenable: store,
+      builder: (context, _) {
+        final open = store.barVisible;
+        return IdeHover(
+          position: IdeHoverPosition.above,
+          message: open
+              ? (isZh ? '隐藏快捷发问栏（键入 ;; 仍可呼出）' : 'Hide Quick Ask bar (;; still works)')
+              : (isZh ? '显示快捷发问栏（或键入 ;;）' : 'Show Quick Ask bar (or type ;;)'),
+          child: HoverBuilder(
+            builder: (context, hovered) => GestureDetector(
+              key: const ValueKey('composer-quick-prompts-toggle'),
+              behavior: HitTestBehavior.opaque,
+              onTap: store.toggleBarVisible,
+              child: MouseRegion(
+                cursor: SystemMouseCursors.click,
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 110),
+                  width: 26,
+                  height: 26,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: open
+                        ? AppColors.accent.withValues(
+                            alpha: hovered ? 0.22 : 0.14,
+                          )
+                        : hovered
+                        ? AppColors.bubbleHover
+                        : Colors.transparent,
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: Icon(
+                    Codicons.zap,
+                    size: 14,
+                    color: open ? AppColors.accent : AppColors.textMuted,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 }
