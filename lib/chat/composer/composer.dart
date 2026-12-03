@@ -3245,10 +3245,17 @@ class _QuickPromptsToggleButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isZh = Localizations.localeOf(context).languageCode == 'zh';
+    final dark = themeColors.dark;
     return ListenableBuilder(
       listenable: store,
       builder: (context, _) {
         final open = store.barVisible;
+        final activeFill = dark
+            ? Colors.white.withValues(alpha: 0.09)
+            : const Color(0xFF6B6356).withValues(alpha: 0.09);
+        final hoverFill = dark
+            ? Colors.white.withValues(alpha: 0.12)
+            : const Color(0xFF6B6356).withValues(alpha: 0.12);
         return IdeHover(
           position: IdeHoverPosition.above,
           message: open
@@ -3267,19 +3274,17 @@ class _QuickPromptsToggleButton extends StatelessWidget {
                   height: 26,
                   alignment: Alignment.center,
                   decoration: BoxDecoration(
-                    color: open
-                        ? AppColors.accent.withValues(
-                            alpha: hovered ? 0.22 : 0.14,
-                          )
-                        : hovered
-                        ? AppColors.bubbleHover
+                    color: hovered
+                        ? hoverFill
+                        : open
+                        ? activeFill
                         : Colors.transparent,
                     borderRadius: BorderRadius.circular(6),
                   ),
                   child: Icon(
                     Codicons.zap,
-                    size: 14,
-                    color: open ? AppColors.accent : AppColors.textMuted,
+                    size: 13.5,
+                    color: open ? AppColors.text : AppColors.textMuted,
                   ),
                 ),
               ),

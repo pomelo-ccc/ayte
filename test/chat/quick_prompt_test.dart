@@ -67,9 +67,25 @@ void main() {
       expect(plain.caretOffset, 4);
     });
 
-    test('loads ancestor project prompts and keeps unrelated project clean', () {
+    test('loads ancestor project prompts, overrides duplicate global labels, and keeps unrelated project clean', () {
       final subPrompts = store.projectPromptsFor(subRepoDir.path);
       expect(subPrompts.map((e) => e.label), ['干净提推', '69造数给链接']);
+
+      // Add a project prompt with same label as default global "先分析原因".
+      store.upsert(
+        const QuickPromptItem(
+          id: 'p-analyze',
+          label: '先分析原因',
+          prompt: 'PLM 专用分析模板',
+          pinned: true,
+          scope: QuickPromptScope.project,
+        ),
+        projectRoot: projectDir.path,
+      );
+      final combined = store.promptsFor(projectDir.path);
+      final analyzeItems = combined.where((e) => e.label == '先分析原因').toList();
+      expect(analyzeItems.length, 1);
+      expect(analyzeItems.first.scope, QuickPromptScope.project);
 
       final personalDir = Directory(p.join(tempDir.path, 'personal-app'))
         ..createSync(recursive: true);

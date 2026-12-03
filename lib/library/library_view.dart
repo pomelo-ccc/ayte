@@ -1197,15 +1197,19 @@ class _LibraryViewState extends State<LibraryView> {
   }
 
   static Color _colorOf(LibraryDocKind kind, {bool isKnowledge = false}) {
-    if (isKnowledge) return AppColors.accent;
+    if (isKnowledge) {
+      return themeColors.dark
+          ? const Color(0xFFD4A36A)
+          : const Color(0xFF8F6339);
+    }
     return switch (kind) {
-      LibraryDocKind.pdf => const Color(0xFFE5534B),
-      LibraryDocKind.word => const Color(0xFF58A6FF),
-      LibraryDocKind.excel => const Color(0xFF3FB950),
-      LibraryDocKind.powerpoint => const Color(0xFFD29922),
-      LibraryDocKind.image => const Color(0xFFA371F7),
-      LibraryDocKind.markdown => const Color(0xFF58A6FF),
-      LibraryDocKind.html => const Color(0xFF39C5CF),
+      LibraryDocKind.pdf => const Color(0xFFD6534C),
+      LibraryDocKind.word => const Color(0xFF5A86B8),
+      LibraryDocKind.excel => const Color(0xFF4B9462),
+      LibraryDocKind.powerpoint => const Color(0xFFC28A38),
+      LibraryDocKind.image => const Color(0xFF8E6EC8),
+      LibraryDocKind.markdown => const Color(0xFF6E7781),
+      LibraryDocKind.html => const Color(0xFF4C8F96),
       _ => const Color(0xFF8B949E),
     };
   }
@@ -1299,20 +1303,29 @@ class _LibraryEntryTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final dark = themeColors.dark;
     final accent = _LibraryViewState._colorOf(
       entry.kind,
       isKnowledge: entry.isKnowledge,
     );
+    final selectedBg = dark
+        ? Colors.white.withValues(alpha: 0.08)
+        : Colors.white;
+    final selectedBorder = dark
+        ? const Color(0xFF44413B)
+        : const Color(0xFFE2DDD3);
+    final hoverBg = dark
+        ? Colors.white.withValues(alpha: 0.045)
+        : const Color(0xFF6B6356).withValues(alpha: 0.055);
+
     return HoverBuilder(
       builder: (context, hovered) {
         final bg = selected
-            ? AppColors.accent.withValues(alpha: 0.12)
+            ? selectedBg
             : hovered
-            ? AppColors.bubbleHover
+            ? hoverBg
             : Colors.transparent;
-        final borderColor = selected
-            ? AppColors.accent.withValues(alpha: 0.34)
-            : Colors.transparent;
+        final borderColor = selected ? selectedBorder : Colors.transparent;
         return GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: onTap,
@@ -1320,11 +1333,20 @@ class _LibraryEntryTile extends StatelessWidget {
             cursor: SystemMouseCursors.click,
             child: AnimatedContainer(
               duration: const Duration(milliseconds: 110),
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 8),
               decoration: BoxDecoration(
                 color: bg,
-                borderRadius: BorderRadius.circular(8),
+                borderRadius: BorderRadius.circular(9),
                 border: Border.all(color: borderColor),
+                boxShadow: selected && !dark
+                    ? const [
+                        BoxShadow(
+                          color: Color.fromRGBO(60, 40, 20, 0.04),
+                          blurRadius: 6,
+                          offset: Offset(0, 1),
+                        ),
+                      ]
+                    : null,
               ),
               child: Row(
                 children: [
@@ -1332,7 +1354,7 @@ class _LibraryEntryTile extends StatelessWidget {
                     width: 28,
                     height: 28,
                     decoration: BoxDecoration(
-                      color: accent.withValues(alpha: selected ? 0.18 : 0.11),
+                      color: accent.withValues(alpha: selected ? 0.14 : 0.09),
                       borderRadius: BorderRadius.circular(7),
                     ),
                     child: Icon(
@@ -1359,8 +1381,8 @@ class _LibraryEntryTile extends StatelessWidget {
                                 style: TextStyle(
                                   fontSize: 12.5,
                                   fontWeight: selected
-                                      ? FontWeight.w600
-                                      : FontWeight.w500,
+                                      ? FontWeight.w500
+                                      : FontWeight.w400,
                                   color: AppColors.text,
                                 ),
                               ),
@@ -1369,9 +1391,7 @@ class _LibraryEntryTile extends StatelessWidget {
                               const SizedBox(width: 6),
                               _MicroBadge(
                                 label: entry.badge!,
-                                color: entry.isKnowledge
-                                    ? AppColors.accent
-                                    : accent,
+                                color: accent,
                               ),
                             ],
                           ],
@@ -1443,7 +1463,18 @@ class _CategoryChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final activeColor = AppColors.accent;
+    final dark = themeColors.dark;
+    final restFill = dark
+        ? Colors.white.withValues(alpha: 0.04)
+        : const Color(0xFF6B6356).withValues(alpha: 0.055);
+    final selectedFill = dark
+        ? Colors.white.withValues(alpha: 0.11)
+        : Colors.white;
+    final selectedBorder = dark
+        ? const Color(0xFF47433C)
+        : const Color(0xFFDFD9CE);
+    final kbTint = dark ? const Color(0xFFD4A36A) : const Color(0xFF8F6339);
+
     return HoverBuilder(
       builder: (context, hovered) => GestureDetector(
         behavior: HitTestBehavior.opaque,
@@ -1452,18 +1483,18 @@ class _CategoryChip extends StatelessWidget {
           cursor: SystemMouseCursors.click,
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 110),
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+            padding: const EdgeInsets.symmetric(horizontal: 8.5, vertical: 4),
             decoration: BoxDecoration(
               color: selected
-                  ? activeColor.withValues(alpha: 0.16)
+                  ? selectedFill
                   : hovered
-                  ? AppColors.bubbleHover
-                  : AppColors.bubbleFill,
-              borderRadius: BorderRadius.circular(14),
+                  ? (dark
+                        ? Colors.white.withValues(alpha: 0.07)
+                        : const Color(0xFF6B6356).withValues(alpha: 0.09))
+                  : restFill,
+              borderRadius: BorderRadius.circular(8),
               border: Border.all(
-                color: selected
-                    ? activeColor.withValues(alpha: 0.5)
-                    : AppColors.bubbleBorder(),
+                color: selected ? selectedBorder : Colors.transparent,
               ),
             ),
             child: Row(
@@ -1472,8 +1503,10 @@ class _CategoryChip extends StatelessWidget {
                 Icon(
                   icon,
                   size: 11.5,
-                  color: selected || highlight
-                      ? activeColor
+                  color: highlight
+                      ? kbTint
+                      : selected
+                      ? AppColors.text
                       : AppColors.textMuted,
                 ),
                 const SizedBox(width: 4),
@@ -1481,8 +1514,8 @@ class _CategoryChip extends StatelessWidget {
                   label,
                   style: TextStyle(
                     fontSize: 11.5,
-                    fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
-                    color: AppColors.text,
+                    fontWeight: selected ? FontWeight.w500 : FontWeight.w400,
+                    color: selected ? AppColors.text : AppColors.textMuted,
                   ),
                 ),
                 if (count > 0) ...[
@@ -1491,7 +1524,7 @@ class _CategoryChip extends StatelessWidget {
                     '$count',
                     style: TextStyle(
                       fontSize: 10.5,
-                      color: selected ? activeColor : AppColors.textFaint,
+                      color: selected ? AppColors.textMuted : AppColors.textFaint,
                     ),
                   ),
                 ],
@@ -1537,8 +1570,8 @@ class _SortPill extends StatelessWidget {
                   labelOf(m),
                   style: TextStyle(
                     fontSize: 11,
-                    fontWeight: m == mode ? FontWeight.w600 : FontWeight.w400,
-                    color: m == mode ? AppColors.accent : AppColors.textFaint,
+                    fontWeight: m == mode ? FontWeight.w500 : FontWeight.w400,
+                    color: m == mode ? AppColors.text : AppColors.textFaint,
                   ),
                 ),
               ),
@@ -1636,6 +1669,7 @@ class _ToggleSegment extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final dark = themeColors.dark;
     Widget item(String label, bool active, VoidCallback tap) => GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: tap,
@@ -1645,7 +1679,7 @@ class _ToggleSegment extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
           decoration: BoxDecoration(
             color: active
-                ? AppColors.accent.withValues(alpha: 0.16)
+                ? (dark ? Colors.white.withValues(alpha: 0.11) : Colors.white)
                 : Colors.transparent,
             borderRadius: BorderRadius.circular(5),
           ),
@@ -1653,8 +1687,8 @@ class _ToggleSegment extends StatelessWidget {
             label,
             style: TextStyle(
               fontSize: 11.5,
-              fontWeight: active ? FontWeight.w600 : FontWeight.w400,
-              color: active ? AppColors.accent : AppColors.textMuted,
+              fontWeight: active ? FontWeight.w500 : FontWeight.w400,
+              color: active ? AppColors.text : AppColors.textMuted,
             ),
           ),
         ),
@@ -1664,9 +1698,10 @@ class _ToggleSegment extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.all(2),
       decoration: BoxDecoration(
-        color: AppColors.bubbleFill,
+        color: dark
+            ? Colors.white.withValues(alpha: 0.04)
+            : const Color(0xFF6B6356).withValues(alpha: 0.06),
         borderRadius: BorderRadius.circular(7),
-        border: Border.all(color: AppColors.bubbleBorder()),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,

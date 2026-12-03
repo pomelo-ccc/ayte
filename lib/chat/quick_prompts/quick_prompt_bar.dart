@@ -7,12 +7,15 @@ import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import '../widgets/hover_builder.dart';
+import '../widgets/scroll_edge_fade.dart';
 import 'quick_prompt_store.dart';
 
-/// Compact horizontal quick-ask chips bar docked above the composer.
+/// Quiet, understated quick-ask strip docked above the composer.
 ///
-/// Project prompts (from `.agents/quick-prompts.json`) appear first with a
-/// subtle accent indicator, followed by pinned global prompts.
+/// Styled to harmonize with Ayte's warm parchment / neutral surface palette:
+/// whisper-quiet ghost chips at rest (zero visual clash with elevated reply
+/// suggestion pills below), smooth horizontal edge fade, and crisp elevated
+/// hover states.
 class QuickPromptBar extends StatelessWidget {
   const QuickPromptBar({
     super.key,
@@ -34,6 +37,7 @@ class QuickPromptBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isZh = Localizations.localeOf(context).languageCode == 'zh';
+    final dark = themeColors.dark;
     return ListenableBuilder(
       listenable: store,
       builder: (context, _) {
@@ -41,25 +45,11 @@ class QuickPromptBar extends StatelessWidget {
         final pinned = store.pinnedFor(projectRoot);
         return Padding(
           key: const ValueKey('quick-prompt-bar'),
-          padding: const EdgeInsets.fromLTRB(10, 0, 10, 4),
+          padding: const EdgeInsets.only(bottom: 4),
           child: SizedBox(
-            height: 28,
+            height: 26,
             child: Row(
               children: [
-                IdeHover(
-                  message: isZh
-                      ? '快捷发问（输入框键入 ;; 也可快速搜索）'
-                      : 'Quick Ask (or type ;; in composer)',
-                  position: IdeHoverPosition.above,
-                  child: Padding(
-                    padding: const EdgeInsets.only(right: 6),
-                    child: Icon(
-                      Codicons.zap,
-                      size: 13,
-                      color: AppColors.accent,
-                    ),
-                  ),
-                ),
                 Expanded(
                   child: pinned.isEmpty
                       ? Align(
@@ -69,7 +59,7 @@ class QuickPromptBar extends StatelessWidget {
                             child: MouseRegion(
                               cursor: SystemMouseCursors.click,
                               child: Text(
-                                isZh ? '添加你的高频快捷发问...' : 'Add quick prompts...',
+                                isZh ? '+ 添加高频快捷发问' : '+ Add quick prompts',
                                 style: TextStyle(
                                   fontSize: 11.5,
                                   color: AppColors.textFaint,
@@ -78,49 +68,57 @@ class QuickPromptBar extends StatelessWidget {
                             ),
                           ),
                         )
-                      : ListView.separated(
-                          scrollDirection: Axis.horizontal,
-                          itemCount: pinned.length,
-                          separatorBuilder: (_, _) => const SizedBox(width: 5),
-                          itemBuilder: (context, index) {
-                            final item = pinned[index];
-                            return _QuickPromptPill(
-                              item: item,
-                              isZh: isZh,
-                              canSend: canSend,
-                              onTap: () {
-                                final resolved = QuickPromptTemplate.resolve(
-                                  item.prompt,
-                                );
-                                if (item.autoSend && canSend) {
-                                  onSend(resolved.text);
-                                } else {
+                      : ScrollEdgeFade(
+                          axis: Axis.horizontal,
+                          fadeLength: 28,
+                          child: ListView.separated(
+                            scrollDirection: Axis.horizontal,
+                            padding: const EdgeInsets.fromLTRB(0, 1, 12, 1),
+                            itemCount: pinned.length,
+                            separatorBuilder: (_, _) =>
+                                const SizedBox(width: 4),
+                            itemBuilder: (context, index) {
+                              final item = pinned[index];
+                              return _QuickPromptChip(
+                                item: item,
+                                dark: dark,
+                                isZh: isZh,
+                                onTap: () {
+                                  final resolved = QuickPromptTemplate.resolve(
+                                    item.prompt,
+                                  );
+                                  if (item.autoSend && canSend) {
+                                    onSend(resolved.text);
+                                  } else {
+                                    onFill(resolved.text, resolved.caretOffset);
+                                  }
+                                },
+                                onDoubleTap: () {
+                                  final resolved = QuickPromptTemplate.resolve(
+                                    item.prompt,
+                                  );
+                                  if (canSend) {
+                                    onSend(resolved.text);
+                                  } else {
+                                    onFill(resolved.text, resolved.caretOffset);
+                                  }
+                                },
+                                onSecondaryTap: () {
+                                  final resolved = QuickPromptTemplate.resolve(
+                                    item.prompt,
+                                  );
                                   onFill(resolved.text, resolved.caretOffset);
-                                }
-                              },
-                              onDoubleTap: () {
-                                final resolved = QuickPromptTemplate.resolve(
-                                  item.prompt,
-                                );
-                                if (canSend) {
-                                  onSend(resolved.text);
-                                } else {
-                                  onFill(resolved.text, resolved.caretOffset);
-                                }
-                              },
-                              onSecondaryTap: () {
-                                final resolved = QuickPromptTemplate.resolve(
-                                  item.prompt,
-                                );
-                                onFill(resolved.text, resolved.caretOffset);
-                              },
-                            );
-                          },
+                                },
+                              );
+                            },
+                          ),
                         ),
                 ),
-                const SizedBox(width: 6),
+                const SizedBox(width: 4),
                 IdeHover(
-                  message: isZh ? '管理快捷发问' : 'Manage Quick Prompts',
+                  message: isZh
+                      ? '管理快捷发问（输入框键入 ;; 也可呼出）'
+                      : 'Manage Quick Prompts (or type ;;)',
                   position: IdeHoverPosition.above,
                   child: HoverBuilder(
                     builder: (context, hovered) => GestureDetector(
@@ -129,21 +127,27 @@ class QuickPromptBar extends StatelessWidget {
                       onTap: onManage,
                       child: MouseRegion(
                         cursor: SystemMouseCursors.click,
-                        child: Container(
-                          width: 24,
-                          height: 24,
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 110),
+                          width: 22,
+                          height: 22,
                           alignment: Alignment.center,
                           decoration: BoxDecoration(
                             color: hovered
-                                ? AppColors.bubbleHover
-                                : AppColors.bubbleFill,
+                                ? (dark
+                                      ? Colors.white.withValues(alpha: 0.08)
+                                      : const Color(
+                                          0xFF6B6356,
+                                        ).withValues(alpha: 0.08))
+                                : Colors.transparent,
                             borderRadius: BorderRadius.circular(6),
-                            border: Border.all(color: AppColors.bubbleBorder()),
                           ),
                           child: Icon(
                             Codicons.settingsGear,
                             size: 12.5,
-                            color: AppColors.textMuted,
+                            color: hovered
+                                ? AppColors.text
+                                : AppColors.textFaint,
                           ),
                         ),
                       ),
@@ -159,30 +163,44 @@ class QuickPromptBar extends StatelessWidget {
   }
 }
 
-class _QuickPromptPill extends StatelessWidget {
-  const _QuickPromptPill({
+class _QuickPromptChip extends StatelessWidget {
+  const _QuickPromptChip({
     required this.item,
+    required this.dark,
     required this.isZh,
-    required this.canSend,
     required this.onTap,
     required this.onDoubleTap,
     required this.onSecondaryTap,
   });
 
   final QuickPromptItem item;
+  final bool dark;
   final bool isZh;
-  final bool canSend;
   final VoidCallback onTap;
   final VoidCallback onDoubleTap;
   final VoidCallback onSecondaryTap;
 
   @override
   Widget build(BuildContext context) {
-    final isProject = item.scope == QuickPromptScope.project;
     final preview = item.prompt.replaceAll(QuickPromptTemplate.cursorMarker, '▌');
     final hint = item.autoSend
         ? (isZh ? '单击直发 · 右键填入编辑' : 'Click to send · Right-click to edit')
         : (isZh ? '单击填入编辑 · 双击直接发送' : 'Click to fill · Double-click to send');
+
+    // Warm neutral tonal surface harmonized with Ayte's composer card.
+    final restFill = dark
+        ? Colors.white.withValues(alpha: 0.045)
+        : const Color(0xFF6B6356).withValues(alpha: 0.055);
+    final hoverFill = dark
+        ? Color.lerp(AppColors.bubbleFill, Colors.white, 0.07)!
+        : Colors.white;
+    final hoverBorder = dark
+        ? const Color(0xFF45423B)
+        : const Color(0xFFE0DBD1);
+    final dotColor = dark
+        ? const Color(0xFF9E9689)
+        : const Color(0xFF9C9283);
+
     return IdeHover(
       message: '$preview\n$hint',
       position: IdeHoverPosition.above,
@@ -195,40 +213,53 @@ class _QuickPromptPill extends StatelessWidget {
           child: MouseRegion(
             cursor: SystemMouseCursors.click,
             child: AnimatedContainer(
-              duration: const Duration(milliseconds: 110),
-              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+              duration: const Duration(milliseconds: 120),
+              curve: Curves.easeOutCubic,
+              padding: const EdgeInsets.symmetric(horizontal: 9),
+              alignment: Alignment.center,
               decoration: BoxDecoration(
-                color: hovered
-                    ? AppColors.bubbleHover
-                    : isProject
-                    ? AppColors.accent.withValues(alpha: 0.08)
-                    : AppColors.bubbleFill,
-                borderRadius: BorderRadius.circular(13),
+                color: hovered ? hoverFill : restFill,
+                borderRadius: BorderRadius.circular(7),
                 border: Border.all(
-                  color: hovered
-                      ? AppColors.accent.withValues(alpha: 0.45)
-                      : isProject
-                      ? AppColors.accent.withValues(alpha: 0.24)
-                      : AppColors.bubbleBorder(),
+                  color: hovered ? hoverBorder : Colors.transparent,
                 ),
+                boxShadow: hovered
+                    ? [
+                        BoxShadow(
+                          color: dark
+                              ? const Color.fromRGBO(0, 0, 0, 0.18)
+                              : const Color.fromRGBO(60, 40, 20, 0.05),
+                          blurRadius: 6,
+                          offset: const Offset(0, 1),
+                        ),
+                      ]
+                    : null,
               ),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Icon(
-                    item.autoSend ? Codicons.zap : Codicons.edit,
-                    size: 10.5,
-                    color: item.autoSend
-                        ? AppColors.accent
-                        : AppColors.textMuted,
-                  ),
-                  const SizedBox(width: 4),
+                  if (item.autoSend) ...[
+                    Container(
+                      width: 4,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: hovered
+                            ? (dark
+                                  ? const Color(0xFF7CC992)
+                                  : const Color(0xFF4B9462))
+                            : dotColor.withValues(alpha: 0.65),
+                      ),
+                    ),
+                    const SizedBox(width: 5),
+                  ],
                   Text(
                     item.label,
                     style: TextStyle(
-                      fontSize: 11.8,
-                      fontWeight: FontWeight.w500,
-                      color: AppColors.text,
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w400,
+                      letterSpacing: 0.05,
+                      color: hovered ? AppColors.text : AppColors.textMuted,
                     ),
                   ),
                 ],
@@ -360,7 +391,11 @@ class _QuickPromptManagerDialogState extends State<_QuickPromptManagerDialog> {
   @override
   Widget build(BuildContext context) {
     final isZh = Localizations.localeOf(context).languageCode == 'zh';
+    final dark = themeColors.dark;
     final colors = themeColors;
+    final borderColor = dark
+        ? const Color(0xFF33312D)
+        : const Color(0xFFE6E2DA);
 
     return Center(
       child: Material(
@@ -370,8 +405,8 @@ class _QuickPromptManagerDialogState extends State<_QuickPromptManagerDialog> {
           constraints: const BoxConstraints(maxHeight: 580),
           decoration: BoxDecoration(
             color: AppColors.surfaceRaised,
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: AppColors.bubbleBorder()),
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: borderColor),
             boxShadow: [
               BoxShadow(
                 color: colors['widget.shadow'],
@@ -384,7 +419,7 @@ class _QuickPromptManagerDialogState extends State<_QuickPromptManagerDialog> {
           child: ListenableBuilder(
             listenable: widget.store,
             builder: (context, _) {
-              final all = widget.store.promptsFor(widget.projectRoot);
+              final all = widget.store.allPromptsFor(widget.projectRoot);
               final q = _searchCtrl.text.trim().toLowerCase();
               final filtered = [
                 for (final item in all)
@@ -404,16 +439,12 @@ class _QuickPromptManagerDialogState extends State<_QuickPromptManagerDialog> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   Container(
-                    padding: const EdgeInsets.fromLTRB(16, 12, 12, 12),
+                    padding: const EdgeInsets.fromLTRB(18, 14, 14, 14),
                     decoration: BoxDecoration(
-                      border: Border(
-                        bottom: BorderSide(color: AppColors.partBorder),
-                      ),
+                      border: Border(bottom: BorderSide(color: borderColor)),
                     ),
                     child: Row(
                       children: [
-                        Icon(Codicons.zap, size: 16, color: AppColors.accent),
-                        const SizedBox(width: 8),
                         Expanded(
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
@@ -421,17 +452,18 @@ class _QuickPromptManagerDialogState extends State<_QuickPromptManagerDialog> {
                               Text(
                                 isZh ? '快捷发问管理' : 'Manage Quick Prompts',
                                 style: TextStyle(
-                                  fontSize: 14,
+                                  fontSize: 14.5,
                                   fontWeight: FontWeight.w600,
                                   color: AppColors.text,
                                 ),
                               ),
+                              const SizedBox(height: 2),
                               Text(
                                 isZh
-                                    ? '项目配置保存在 .agents/quick-prompts.json，输入框键入 ;; 也可快速呼出'
+                                    ? '项目模板保存在 .agents/quick-prompts.json，输入框键入 ;; 可快速唤起'
                                     : 'Project prompts live in .agents/quick-prompts.json; type ;; in composer',
                                 style: TextStyle(
-                                  fontSize: 11,
+                                  fontSize: 11.5,
                                   color: AppColors.textMuted,
                                 ),
                               ),
@@ -442,10 +474,10 @@ class _QuickPromptManagerDialogState extends State<_QuickPromptManagerDialog> {
                           IdeButton(
                             label: isZh ? '新建快捷发问' : 'New Prompt',
                             icon: Codicons.add,
-                            radius: 6,
+                            radius: 7,
                             onPressed: _startNew,
                           ),
-                        const SizedBox(width: 6),
+                        const SizedBox(width: 8),
                         GestureDetector(
                           onTap: () => Navigator.of(context).pop(),
                           child: MouseRegion(
@@ -464,10 +496,10 @@ class _QuickPromptManagerDialogState extends State<_QuickPromptManagerDialog> {
                     ),
                   ),
                   if (_editing)
-                    Expanded(child: _buildEditorForm(isZh))
+                    Expanded(child: _buildEditorForm(isZh, dark, borderColor))
                   else ...[
                     Padding(
-                      padding: const EdgeInsets.fromLTRB(14, 10, 14, 8),
+                      padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
                       child: Row(
                         children: [
                           Expanded(
@@ -479,53 +511,65 @@ class _QuickPromptManagerDialogState extends State<_QuickPromptManagerDialog> {
                             ),
                           ),
                           const SizedBox(width: 10),
-                          for (final tab in [
-                            ('all', isZh ? '全部' : 'All'),
-                            if (_hasProject)
-                              ('project', isZh ? '当前项目' : 'Project'),
-                            ('global', isZh ? '全局' : 'Global'),
-                          ])
-                            Padding(
-                              padding: const EdgeInsets.only(left: 4),
-                              child: GestureDetector(
-                                onTap: () =>
-                                    setState(() => _scopeFilter = tab.$1),
-                                child: MouseRegion(
-                                  cursor: SystemMouseCursors.click,
-                                  child: Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 9,
-                                      vertical: 4,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: _scopeFilter == tab.$1
-                                          ? AppColors.accent.withValues(
-                                              alpha: 0.16,
-                                            )
-                                          : AppColors.bubbleFill,
-                                      borderRadius: BorderRadius.circular(6),
-                                      border: Border.all(
-                                        color: _scopeFilter == tab.$1
-                                            ? AppColors.accent.withValues(
-                                                alpha: 0.45,
-                                              )
-                                            : AppColors.bubbleBorder(),
-                                      ),
-                                    ),
-                                    child: Text(
-                                      tab.$2,
-                                      style: TextStyle(
-                                        fontSize: 11.5,
-                                        fontWeight: _scopeFilter == tab.$1
-                                            ? FontWeight.w600
-                                            : FontWeight.w400,
-                                        color: AppColors.text,
+                          Container(
+                            padding: const EdgeInsets.all(2),
+                            decoration: BoxDecoration(
+                              color: dark
+                                  ? Colors.white.withValues(alpha: 0.04)
+                                  : const Color(
+                                      0xFF6B6356,
+                                    ).withValues(alpha: 0.06),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                for (final tab in [
+                                  ('all', isZh ? '全部' : 'All'),
+                                  if (_hasProject)
+                                    ('project', isZh ? '当前项目' : 'Project'),
+                                  ('global', isZh ? '全局' : 'Global'),
+                                ])
+                                  GestureDetector(
+                                    onTap: () =>
+                                        setState(() => _scopeFilter = tab.$1),
+                                    child: MouseRegion(
+                                      cursor: SystemMouseCursors.click,
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 10,
+                                          vertical: 4,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: _scopeFilter == tab.$1
+                                              ? (dark
+                                                    ? Colors.white.withValues(
+                                                        alpha: 0.10,
+                                                      )
+                                                    : Colors.white)
+                                              : Colors.transparent,
+                                          borderRadius: BorderRadius.circular(
+                                            6,
+                                          ),
+                                        ),
+                                        child: Text(
+                                          tab.$2,
+                                          style: TextStyle(
+                                            fontSize: 11.5,
+                                            fontWeight: _scopeFilter == tab.$1
+                                                ? FontWeight.w500
+                                                : FontWeight.w400,
+                                            color: _scopeFilter == tab.$1
+                                                ? AppColors.text
+                                                : AppColors.textMuted,
+                                          ),
+                                        ),
                                       ),
                                     ),
                                   ),
-                                ),
-                              ),
+                              ],
                             ),
+                          ),
                         ],
                       ),
                     ),
@@ -542,16 +586,20 @@ class _QuickPromptManagerDialogState extends State<_QuickPromptManagerDialog> {
                             )
                           : ListView.separated(
                               padding: const EdgeInsets.fromLTRB(
-                                14,
+                                16,
                                 4,
-                                14,
-                                14,
+                                16,
+                                16,
                               ),
                               itemCount: filtered.length,
                               separatorBuilder: (_, _) =>
                                   const SizedBox(height: 6),
-                              itemBuilder: (context, index) =>
-                                  _buildRow(filtered[index], isZh),
+                              itemBuilder: (context, index) => _buildRow(
+                                filtered[index],
+                                isZh,
+                                dark,
+                                borderColor,
+                              ),
                             ),
                     ),
                   ],
@@ -564,14 +612,22 @@ class _QuickPromptManagerDialogState extends State<_QuickPromptManagerDialog> {
     );
   }
 
-  Widget _buildRow(QuickPromptItem item, bool isZh) {
+  Widget _buildRow(
+    QuickPromptItem item,
+    bool isZh,
+    bool dark,
+    Color borderColor,
+  ) {
     final isProject = item.scope == QuickPromptScope.project;
+    final cardFill = dark
+        ? Colors.white.withValues(alpha: 0.03)
+        : Colors.white.withValues(alpha: 0.72);
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       decoration: BoxDecoration(
-        color: AppColors.bubbleFill,
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: AppColors.bubbleBorder()),
+        color: cardFill,
+        borderRadius: BorderRadius.circular(9),
+        border: Border.all(color: borderColor),
       ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -586,32 +642,34 @@ class _QuickPromptManagerDialogState extends State<_QuickPromptManagerDialog> {
                       item.label,
                       style: TextStyle(
                         fontSize: 13,
-                        fontWeight: FontWeight.w600,
+                        fontWeight: FontWeight.w500,
                         color: AppColors.text,
                       ),
                     ),
-                    const SizedBox(width: 6),
+                    const SizedBox(width: 8),
                     _TagPill(
                       label: isProject
                           ? (isZh ? '项目' : 'Project')
                           : (isZh ? '全局' : 'Global'),
-                      color: isProject ? AppColors.accent : AppColors.textMuted,
+                      dark: dark,
+                      muted: !isProject,
                     ),
                     if (item.category.isNotEmpty) ...[
                       const SizedBox(width: 4),
-                      _TagPill(
-                        label: item.category,
-                        color: AppColors.textMuted,
-                      ),
+                      _TagPill(label: item.category, dark: dark, muted: true),
                     ],
                     const SizedBox(width: 4),
                     _TagPill(
                       label: item.autoSend
-                          ? (isZh ? '一键直发' : 'Auto-send')
+                          ? (isZh ? '单击直发' : 'Auto-send')
                           : (isZh ? '模板填入' : 'Template'),
-                      color: item.autoSend
-                          ? const Color(0xFF3FB950)
-                          : const Color(0xFF58A6FF),
+                      dark: dark,
+                      dotColor: item.autoSend
+                          ? (dark
+                                ? const Color(0xFF7CC992)
+                                : const Color(0xFF4B9462))
+                          : null,
+                      muted: true,
                     ),
                   ],
                 ),
@@ -635,7 +693,7 @@ class _QuickPromptManagerDialogState extends State<_QuickPromptManagerDialog> {
             children: [
               _MiniIconBtn(
                 icon: item.pinned ? Codicons.pinned : Codicons.pin,
-                color: item.pinned ? AppColors.accent : AppColors.textFaint,
+                color: item.pinned ? AppColors.text : AppColors.textFaint,
                 tooltip: item.pinned
                     ? (isZh ? '取消置顶到快捷栏' : 'Unpin from bar')
                     : (isZh ? '置顶到快捷栏' : 'Pin to bar'),
@@ -652,7 +710,8 @@ class _QuickPromptManagerDialogState extends State<_QuickPromptManagerDialog> {
               ),
               _MiniIconBtn(
                 icon: Codicons.trash,
-                color: const Color(0xFFE5534B),
+                color: AppColors.textFaint,
+                hoverColor: const Color(0xFFD6534C),
                 tooltip: isZh ? '删除' : 'Delete',
                 onTap: () => widget.store.remove(
                   item.id,
@@ -667,9 +726,37 @@ class _QuickPromptManagerDialogState extends State<_QuickPromptManagerDialog> {
     );
   }
 
-  Widget _buildEditorForm(bool isZh) {
+  Widget _buildEditorForm(bool isZh, bool dark, Color borderColor) {
+    Widget segChip(String label, bool active, VoidCallback onTap) =>
+        GestureDetector(
+          onTap: onTap,
+          child: MouseRegion(
+            cursor: SystemMouseCursors.click,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+              decoration: BoxDecoration(
+                color: active
+                    ? (dark ? Colors.white.withValues(alpha: 0.11) : Colors.white)
+                    : Colors.transparent,
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(
+                  color: active ? borderColor : Colors.transparent,
+                ),
+              ),
+              child: Text(
+                label,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: active ? FontWeight.w500 : FontWeight.w400,
+                  color: active ? AppColors.text : AppColors.textMuted,
+                ),
+              ),
+            ),
+          ),
+        );
+
     return SingleChildScrollView(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.all(18),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -687,7 +774,7 @@ class _QuickPromptManagerDialogState extends State<_QuickPromptManagerDialog> {
                         color: AppColors.textMuted,
                       ),
                     ),
-                    const SizedBox(height: 4),
+                    const SizedBox(height: 5),
                     IdeInputBox(
                       controller: _labelCtrl,
                       placeholder: isZh ? '例如：干净提推 / 先分析原因' : 'e.g. Clean Ship',
@@ -707,7 +794,7 @@ class _QuickPromptManagerDialogState extends State<_QuickPromptManagerDialog> {
                         color: AppColors.textMuted,
                       ),
                     ),
-                    const SizedBox(height: 4),
+                    const SizedBox(height: 5),
                     IdeInputBox(
                       controller: _categoryCtrl,
                       placeholder: isZh ? '排查 / 提推 / 问题单' : 'Triage / Ship',
@@ -717,14 +804,14 @@ class _QuickPromptManagerDialogState extends State<_QuickPromptManagerDialog> {
               ),
             ],
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 14),
           Text(
             isZh
                 ? '发问内容（可用 {{cursor}} 指定填入后的光标位置）'
                 : 'Prompt text (use {{cursor}} to position caret on insert)',
             style: TextStyle(fontSize: 11.5, color: AppColors.textMuted),
           ),
-          const SizedBox(height: 4),
+          const SizedBox(height: 5),
           IdeInputBox(
             controller: _promptCtrl,
             minLines: 4,
@@ -733,39 +820,40 @@ class _QuickPromptManagerDialogState extends State<_QuickPromptManagerDialog> {
                 ? '例如：在 69 环境帮我构造一条可测数据验证「{{cursor}}」并给出链接。'
                 : 'Prompt content...',
           ),
-          const SizedBox(height: 14),
+          const SizedBox(height: 16),
           Wrap(
-            spacing: 12,
-            runSpacing: 8,
+            spacing: 16,
+            runSpacing: 10,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               if (_hasProject)
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      isZh ? '作用域：' : 'Scope: ',
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: AppColors.textMuted,
+                Container(
+                  padding: const EdgeInsets.all(2),
+                  decoration: BoxDecoration(
+                    color: dark
+                        ? Colors.white.withValues(alpha: 0.04)
+                        : const Color(0xFF6B6356).withValues(alpha: 0.06),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      segChip(
+                        isZh ? '当前项目' : 'Project',
+                        _editScope == QuickPromptScope.project,
+                        () => setState(
+                          () => _editScope = QuickPromptScope.project,
+                        ),
                       ),
-                    ),
-                    ChoiceChip(
-                      label: Text(isZh ? '当前项目' : 'Project'),
-                      selected: _editScope == QuickPromptScope.project,
-                      onSelected: (_) => setState(
-                        () => _editScope = QuickPromptScope.project,
+                      segChip(
+                        isZh ? '全局通用' : 'Global',
+                        _editScope == QuickPromptScope.global,
+                        () => setState(
+                          () => _editScope = QuickPromptScope.global,
+                        ),
                       ),
-                    ),
-                    const SizedBox(width: 6),
-                    ChoiceChip(
-                      label: Text(isZh ? '全局' : 'Global'),
-                      selected: _editScope == QuickPromptScope.global,
-                      onSelected: (_) => setState(
-                        () => _editScope = QuickPromptScope.global,
-                      ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               Row(
                 mainAxisSize: MainAxisSize.min,
@@ -795,19 +883,21 @@ class _QuickPromptManagerDialogState extends State<_QuickPromptManagerDialog> {
               ),
             ],
           ),
-          const SizedBox(height: 18),
+          const SizedBox(height: 20),
           Row(
             mainAxisAlignment: MainAxisAlignment.end,
             children: [
               IdeButton(
                 label: isZh ? '取消' : 'Cancel',
                 secondary: true,
+                radius: 7,
                 onPressed: () => setState(() => _editing = false),
               ),
               const SizedBox(width: 8),
               IdeButton(
                 label: isZh ? '保存' : 'Save',
                 icon: Codicons.check,
+                radius: 7,
                 onPressed: _saveEdit,
               ),
             ],
@@ -819,26 +909,52 @@ class _QuickPromptManagerDialogState extends State<_QuickPromptManagerDialog> {
 }
 
 class _TagPill extends StatelessWidget {
-  const _TagPill({required this.label, required this.color});
+  const _TagPill({
+    required this.label,
+    required this.dark,
+    this.muted = false,
+    this.dotColor,
+  });
 
   final String label;
-  final Color color;
+  final bool dark;
+  final bool muted;
+  final Color? dotColor;
 
   @override
   Widget build(BuildContext context) {
+    final bg = dark
+        ? Colors.white.withValues(alpha: muted ? 0.05 : 0.09)
+        : const Color(0xFF6B6356).withValues(alpha: muted ? 0.06 : 0.11);
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
       decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.13),
-        borderRadius: BorderRadius.circular(4),
+        color: bg,
+        borderRadius: BorderRadius.circular(5),
       ),
-      child: Text(
-        label,
-        style: TextStyle(
-          fontSize: 10,
-          fontWeight: FontWeight.w500,
-          color: color,
-        ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (dotColor != null) ...[
+            Container(
+              width: 4.5,
+              height: 4.5,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: dotColor,
+              ),
+            ),
+            const SizedBox(width: 4),
+          ],
+          Text(
+            label,
+            style: TextStyle(
+              fontSize: 10.2,
+              fontWeight: muted ? FontWeight.w400 : FontWeight.w500,
+              color: muted ? AppColors.textMuted : AppColors.text,
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -850,10 +966,12 @@ class _MiniIconBtn extends StatelessWidget {
     required this.color,
     required this.tooltip,
     required this.onTap,
+    this.hoverColor,
   });
 
   final IconData icon;
   final Color color;
+  final Color? hoverColor;
   final String tooltip;
   final VoidCallback onTap;
 
@@ -875,7 +993,11 @@ class _MiniIconBtn extends StatelessWidget {
                 color: hovered ? AppColors.bubbleHover : Colors.transparent,
                 borderRadius: BorderRadius.circular(5),
               ),
-              child: Icon(icon, size: 13, color: color),
+              child: Icon(
+                icon,
+                size: 13,
+                color: hovered ? (hoverColor ?? AppColors.text) : color,
+              ),
             ),
           ),
         ),

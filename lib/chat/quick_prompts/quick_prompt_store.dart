@@ -143,11 +143,26 @@ class QuickPromptStore extends ChangeNotifier {
   List<QuickPromptItem> get globalPrompts => List.unmodifiable(_globalPrompts);
 
   /// Returns all prompts visible for [projectRoot]: project prompts first,
-  /// followed by global prompts.
+  /// followed by global prompts whose label is not already defined by the
+  /// project (avoiding duplicate chips like two "先分析原因" entries).
   List<QuickPromptItem> promptsFor(String? projectRoot) {
     final project = projectPromptsFor(projectRoot);
-    return [...project, ..._globalPrompts];
+    final projectLabels = {
+      for (final item in project) item.label.trim().toLowerCase(),
+    };
+    return [
+      ...project,
+      for (final item in _globalPrompts)
+        if (!projectLabels.contains(item.label.trim().toLowerCase())) item,
+    ];
   }
+
+  /// Returns every prompt across project and global scopes without hiding
+  /// overridden global items (used in the management dialog).
+  List<QuickPromptItem> allPromptsFor(String? projectRoot) => [
+    ...projectPromptsFor(projectRoot),
+    ..._globalPrompts,
+  ];
 
   /// Returns only pinned prompts for the compact bar above the composer.
   List<QuickPromptItem> pinnedFor(String? projectRoot) => [
