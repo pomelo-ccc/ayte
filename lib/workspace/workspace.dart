@@ -1440,15 +1440,55 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     notifyListeners();
   }
 
-  /// Active kernel filter in the sidebar, by kernel id; null shows all kernels.
-  String? get sidebarKernelFilter => _sidebarKernelFilter;
-  String? _sidebarKernelFilter;
-  set sidebarKernelFilter(String? kernelId) {
-    final normalized = kernelId == null || kernelId.isEmpty ? null : kernelId;
-    if (normalized == _sidebarKernelFilter) return;
-    _sidebarKernelFilter = normalized;
+  /// Active kernel filters in the sidebar, by kernel id; empty shows all kernels.
+  Set<String> get sidebarKernelFilters =>
+      Set.unmodifiable(_sidebarKernelFilters);
+  final Set<String> _sidebarKernelFilters = {};
+
+  /// Toggles [kernelId] in the sidebar's multi-select kernel filter.
+  void toggleSidebarKernelFilter(String kernelId) {
+    final normalized = kernelId.trim();
+    if (normalized.isEmpty) return;
+    if (!_sidebarKernelFilters.remove(normalized)) {
+      _sidebarKernelFilters.add(normalized);
+    }
     _save();
     notifyListeners();
+  }
+
+  /// Replaces the sidebar's kernel filters with [kernelIds]; empty shows all.
+  void setSidebarKernelFilters(Iterable<String> kernelIds) {
+    final next = {
+      for (final id in kernelIds)
+        if (id.trim().isNotEmpty) id.trim(),
+    };
+    if (setEquals(next, _sidebarKernelFilters)) return;
+    _sidebarKernelFilters
+      ..clear()
+      ..addAll(next);
+    _save();
+    notifyListeners();
+  }
+
+  /// Clears all sidebar kernel filters so every kernel is shown.
+  void clearSidebarKernelFilters() {
+    if (_sidebarKernelFilters.isEmpty) return;
+    _sidebarKernelFilters.clear();
+    _save();
+    notifyListeners();
+  }
+
+  /// Single-kernel convenience view over [sidebarKernelFilters]: returns the
+  /// sole selected kernel id when exactly one is active, else null.
+  String? get sidebarKernelFilter =>
+      _sidebarKernelFilters.length == 1 ? _sidebarKernelFilters.first : null;
+  set sidebarKernelFilter(String? kernelId) {
+    final normalized = kernelId?.trim();
+    if (normalized == null || normalized.isEmpty) {
+      clearSidebarKernelFilters();
+    } else {
+      setSidebarKernelFilters([normalized]);
+    }
   }
 
   /// Whether the sidebar group [group] (by key) is folded.
@@ -2979,9 +3019,15 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       if (sidebar['grouping'] case final String grouping) {
         _sidebarGrouping = grouping;
       }
-      if (sidebar['kernelFilter'] case final String kernelFilter
-          when kernelFilter.isNotEmpty) {
-        _sidebarKernelFilter = kernelFilter;
+      final keptKernelFilters = list('kernelFilters')
+          .map((id) => id.trim())
+          .where((id) => id.isNotEmpty)
+          .toList();
+      if (keptKernelFilters.isNotEmpty) {
+        _sidebarKernelFilters.addAll(keptKernelFilters);
+      } else if (sidebar['kernelFilter'] case final String kernelFilter
+          when kernelFilter.trim().isNotEmpty) {
+        _sidebarKernelFilters.add(kernelFilter.trim());
       }
       if (sidebar['projectSort'] case final String sort) {
         _projectSort = ProjectSort.values.asNameMap()[sort];
@@ -3141,7 +3187,8 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       'ignoredRecommendations': [..._ignoredRecommendations],
       'sidebar': {
         'grouping': ?_sidebarGrouping,
-        'kernelFilter': ?_sidebarKernelFilter,
+        if (_sidebarKernelFilters.isNotEmpty)
+          'kernelFilters': [..._sidebarKernelFilters],
         'projectSort': ?_projectSort?.name,
         'collapsed': [..._collapsedGroups],
         'showArchived': _showArchived,

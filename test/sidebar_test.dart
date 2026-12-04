@@ -2676,7 +2676,7 @@ void main() {
         findsAtLeastNWidgets(1),
       );
 
-      // 2. Switch back to By Project and filter to the second kernel only.
+      // 2. Switch back to By Project and multi-select kernels without closing the menu.
       workspace.sidebarGrouping = SidebarGrouping.project.name;
       await tester.pump(const Duration(milliseconds: 250));
 
@@ -2694,10 +2694,14 @@ void main() {
           matching: find.text(secondKernel.label),
         ),
       );
-      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pump(const Duration(milliseconds: 250));
 
+      expect(workspace.sidebarKernelFilters, {secondKernel.id});
       expect(workspace.sidebarKernelFilter, secondKernel.id);
-      // Removable active-filter chip displays the active kernel label.
+      // Menu stays open so the user can toggle additional kernels immediately.
+      expect(find.text('All kernels'), findsOneWidget);
+
+      // Removable active-filter chip displays the single active kernel label.
       final chip = find.byKey(const ValueKey('sidebar-kernel-filter-chip'));
       expect(chip, findsOneWidget);
       expect(
@@ -2705,14 +2709,96 @@ void main() {
         findsOneWidget,
       );
 
-      // Clicking the active kernel chip clears the filter back to all kernels.
+      // Select the first kernel too — both are now active and chip summarizes count.
+      await tester.tap(
+        find.descendant(
+          of: kernelMenuColumn,
+          matching: find.text(firstKernel.label),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(workspace.sidebarKernelFilters, {firstKernel.id, secondKernel.id});
+      expect(workspace.sidebarKernelFilter, isNull);
+      expect(
+        find.descendant(of: chip, matching: find.text('2 kernels')),
+        findsOneWidget,
+      );
+
+      // Tapping an already-selected kernel unchecks it back to the other kernel.
+      await tester.tap(
+        find.descendant(
+          of: kernelMenuColumn,
+          matching: find.text(firstKernel.label),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(workspace.sidebarKernelFilters, {secondKernel.id});
+      expect(
+        find.descendant(of: chip, matching: find.text(secondKernel.label)),
+        findsOneWidget,
+      );
+
+      // Clicking "All kernels" clears all filters while keeping menu responsive.
+      await tester.tap(find.text('All kernels'));
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(workspace.sidebarKernelFilters, isEmpty);
+      expect(chip, findsNothing);
+
+      // Re-select both kernels, close menu by tapping the chip, and verify clear.
+      await tester.tap(
+        find.descendant(
+          of: kernelMenuColumn,
+          matching: find.text(firstKernel.label),
+        ),
+      );
+      await tester.tap(
+        find.descendant(
+          of: kernelMenuColumn,
+          matching: find.text(secondKernel.label),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(workspace.sidebarKernelFilters, {firstKernel.id, secondKernel.id});
+
       await tester.tap(chip);
       await tester.pump(const Duration(milliseconds: 250));
+      expect(workspace.sidebarKernelFilters, isEmpty);
       expect(workspace.sidebarKernelFilter, isNull);
       expect(chip, findsNothing);
 
       // Flush background account-env init timeout from BaoCodeApp composer.
       await tester.pump(const Duration(seconds: 9));
+    },
+  );
+
+  test(
+    'Workspace persists multi-select kernelFilters and reads legacy single kernelFilter',
+    () async {
+      final prefs = MemoryPreferenceStore();
+      final ws1 = Workspace(preferences: prefs);
+      addTearDown(ws1.dispose);
+      await ws1.load();
+      final k1 = ws1.kernels[0].id;
+      final k2 = ws1.kernels[1].id;
+      ws1.toggleSidebarKernelFilter(k1);
+      ws1.toggleSidebarKernelFilter(k2);
+      expect(ws1.sidebarKernelFilters, {k1, k2});
+
+      // Reload into a fresh Workspace instance and verify multi-select restored.
+      final ws2 = Workspace(preferences: prefs);
+      addTearDown(ws2.dispose);
+      await ws2.load();
+      expect(ws2.sidebarKernelFilters, {k1, k2});
+
+      // Legacy single-string kernelFilter payload still restores cleanly.
+      final legacyPrefs = MemoryPreferenceStore({
+        'sidebar': {'kernelFilter': k1},
+      });
+      final ws3 = Workspace(preferences: legacyPrefs);
+      addTearDown(ws3.dispose);
+      await ws3.load();
+      expect(ws3.sidebarKernelFilters, {k1});
+      expect(ws3.sidebarKernelFilter, k1);
     },
   );
 }

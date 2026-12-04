@@ -552,7 +552,7 @@ class _SidebarState extends State<Sidebar>
       group.project != null &&
       !group.pinned &&
       group.archivedOf == null &&
-      _workspace.sidebarKernelFilter == null &&
+      _workspace.sidebarKernelFilters.length != 1 &&
       !_workspace.isManuallyOrdered(group.project!) &&
       threads.isNotEmpty;
 
@@ -669,10 +669,10 @@ class _SidebarState extends State<Sidebar>
   /// A new agent nothing was sent to is listed only while it shows: one
   /// left for another is not worth a row.
   bool _listed(AgentThread thread) {
-    final kernelFilter = _workspace.sidebarKernelFilter;
+    final kernelFilters = _workspace.sidebarKernelFilters;
     return !_workspace.isHidden(thread.project) &&
         _workspace.listsHost(thread.project.host) &&
-        (kernelFilter == null || thread.kernel.id == kernelFilter) &&
+        (kernelFilters.isEmpty || kernelFilters.contains(thread.kernel.id)) &&
         TagStore.instance.matchesFilter(thread) &&
         (!thread.untouched ||
             identical(thread, _current) ||
@@ -1094,7 +1094,7 @@ class _SidebarState extends State<Sidebar>
       return today.difference(DateTime(time.year, time.month, time.day)).inDays;
     }
 
-    final kernelFilter = _workspace.sidebarKernelFilter;
+    final kernelFilters = _workspace.sidebarKernelFilters;
     List<KernelDescriptor> orderedKernels() {
       final seen = <String>{};
       final result = <KernelDescriptor>[];
@@ -1114,7 +1114,7 @@ class _SidebarState extends State<Sidebar>
       ...switch (_grouping) {
         SidebarGrouping.project => [
           for (final project in _workspace.sidebarProjectsHere)
-            if (kernelFilter == null ||
+            if (kernelFilters.isEmpty ||
                 rest.any((t) => t.project == project) ||
                 pinned.any((t) => t.project == project))
               _Group(
@@ -1655,10 +1655,11 @@ class _SidebarState extends State<Sidebar>
     final allCollapsed =
         canCollapseAll && collapsibleGroups.every(_workspace.isCollapsed);
 
-    final activeKernelId = _workspace.sidebarKernelFilter;
-    final activeKernel = activeKernelId == null
-        ? null
-        : _workspace.kernels.where((k) => k.id == activeKernelId).firstOrNull;
+    final activeKernelIds = _workspace.sidebarKernelFilters;
+    final activeKernels = [
+      for (final k in _workspace.kernels)
+        if (activeKernelIds.contains(k.id)) k,
+    ];
     Map<String, int> kernelCounts() {
       final counts = <String, int>{};
       for (final t in _workspace.threads) {
@@ -1720,19 +1721,22 @@ class _SidebarState extends State<Sidebar>
                               ),
                             ),
                           ),
-                          if (activeKernel != null) ...[
+                          if (activeKernels.isNotEmpty) ...[
                             const SizedBox(width: 6),
                             Tooltip(
-                              message: isZh
-                                  ? '点击清除「${activeKernel.label}」筛选'
-                                  : 'Clear "${activeKernel.label}" filter',
+                              message: activeKernels.length == 1
+                                  ? (isZh
+                                        ? '点击清除「${activeKernels.first.label}」筛选'
+                                        : 'Clear "${activeKernels.first.label}" filter')
+                                  : (isZh
+                                        ? '已选内核：${activeKernels.map((k) => k.label).join('、')} · 点击清除筛选'
+                                        : 'Filtered: ${activeKernels.map((k) => k.label).join(', ')} · Click to clear'),
                               child: GestureDetector(
                                 key: const ValueKey(
                                   'sidebar-kernel-filter-chip',
                                 ),
                                 behavior: HitTestBehavior.opaque,
-                                onTap: () =>
-                                    _workspace.sidebarKernelFilter = null,
+                                onTap: _workspace.clearSidebarKernelFilters,
                                 child: MouseRegion(
                                   cursor: SystemMouseCursors.click,
                                   child: Container(
@@ -1749,18 +1753,26 @@ class _SidebarState extends State<Sidebar>
                                     child: Row(
                                       mainAxisSize: MainAxisSize.min,
                                       children: [
-                                        Icon(
-                                          activeKernel.icon,
-                                          size: 10.5,
-                                          color: AppColors.accent,
-                                        ),
+                                        for (final (idx, k)
+                                            in activeKernels.take(3).indexed) ...[
+                                          if (idx > 0) const SizedBox(width: 2),
+                                          Icon(
+                                            k.icon,
+                                            size: 10.5,
+                                            color: AppColors.accent,
+                                          ),
+                                        ],
                                         const SizedBox(width: 3),
                                         ConstrainedBox(
                                           constraints: const BoxConstraints(
                                             maxWidth: 74,
                                           ),
                                           child: Text(
-                                            activeKernel.label,
+                                            activeKernels.length == 1
+                                                ? activeKernels.first.label
+                                                : (isZh
+                                                      ? '${activeKernels.length} 个内核'
+                                                      : '${activeKernels.length} kernels'),
                                             maxLines: 1,
                                             overflow: TextOverflow.ellipsis,
                                             style: TextStyle(
@@ -1832,19 +1844,22 @@ class _SidebarState extends State<Sidebar>
                     SidebarMenuItem(
                       isZh ? '全部内核' : 'All kernels',
                       icon: Icons.filter_alt_off_outlined,
-                      checked: activeKernelId == null,
+                      checked: _workspace.sidebarKernelFilters.isEmpty,
+                      keepOpen: true,
                       detail: totalCount > 0 ? '$totalCount' : null,
-                      onSelected: () => _workspace.sidebarKernelFilter = null,
+                      onSelected: _workspace.clearSidebarKernelFilters,
                     ),
                     for (final k in _workspace.kernels)
                       SidebarMenuItem(
                         k.label,
                         icon: k.icon,
-                        checked: activeKernelId == k.id,
+                        checked: _workspace.sidebarKernelFilters.contains(k.id),
+                        keepOpen: true,
                         detail: (counts[k.id] ?? 0) > 0
                             ? '${counts[k.id]}'
                             : null,
-                        onSelected: () => _workspace.sidebarKernelFilter = k.id,
+                        onSelected: () =>
+                            _workspace.toggleSidebarKernelFilter(k.id),
                       ),
                   ],
                   if (_grouping == SidebarGrouping.project) ...[
@@ -2724,17 +2739,23 @@ class _SidebarState extends State<Sidebar>
     List<AgentThread> threads,
   ) {
     final isZh = Localizations.localeOf(context).languageCode == 'zh';
-    final filtered = _workspace.sidebarKernelFilter == kernel.id;
+    final filters = _workspace.sidebarKernelFilters;
+    final included = filters.contains(kernel.id);
+    final soleFiltered = included && filters.length == 1;
+    final label = soleFiltered
+        ? (isZh ? '显示全部内核' : 'Show All Kernels')
+        : included
+        ? (isZh ? '取消筛选「${kernel.label}」' : 'Remove ${kernel.label} from Filter')
+        : filters.isNotEmpty
+        ? (isZh ? '加入筛选「${kernel.label}」' : 'Add ${kernel.label} to Filter')
+        : (isZh ? '仅查看「${kernel.label}」' : 'Filter to ${kernel.label}');
     return [
       SidebarMenuItem(
-        filtered
-            ? (isZh ? '显示全部内核' : 'Show All Kernels')
-            : (isZh ? '仅查看「${kernel.label}」' : 'Filter to ${kernel.label}'),
-        icon: filtered
+        label,
+        icon: included
             ? Icons.filter_alt_off_outlined
             : Icons.filter_alt_outlined,
-        onSelected: () =>
-            _workspace.sidebarKernelFilter = filtered ? null : kernel.id,
+        onSelected: () => _workspace.toggleSidebarKernelFilter(kernel.id),
       ),
       if (threads.isNotEmpty) ...[
         const SidebarMenuItem.divider(),

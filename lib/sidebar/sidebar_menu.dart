@@ -12,6 +12,7 @@ class SidebarMenuItem {
     required this.onSelected,
     this.icon,
     this.checked = false,
+    this.keepOpen = false,
     this.destructive = false,
     this.detail,
     this.leading,
@@ -23,6 +24,7 @@ class SidebarMenuItem {
       onSelected = _none,
       icon = null,
       checked = false,
+      keepOpen = false,
       destructive = false,
       detail = null,
       leading = null,
@@ -34,6 +36,9 @@ class SidebarMenuItem {
   final VoidCallback onSelected;
   final IconData? icon;
   final bool checked;
+
+  /// Keeps the popover open after selecting this row (e.g. multi-select filters).
+  final bool keepOpen;
   final bool destructive;
 
   /// Fainter, after the label.
@@ -106,6 +111,11 @@ class SidebarMenuState extends State<SidebarMenu> {
   }
 
   void _select(SidebarMenuItem item) {
+    if (item.keepOpen) {
+      item.onSelected();
+      if (mounted) setState(() {});
+      return;
+    }
     close();
     item.onSelected();
   }
