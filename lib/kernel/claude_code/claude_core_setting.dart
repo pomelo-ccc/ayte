@@ -37,7 +37,7 @@ enum ClaudeCore {
   static const noModel =
       'No model to run on: Ayte\'s built-in core runs on the custom API '
       'providers of Settings → Models. Add one there, or switch the core to '
-      'Antigravity CLI (agy) in Settings → General.';
+      'Antigravity CLI (agy) in Settings → Kernels.';
 }
 
 /// Tells nothing: no settings file to follow.

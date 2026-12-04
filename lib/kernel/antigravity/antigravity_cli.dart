@@ -10,6 +10,7 @@ import '../../settings/user_settings.dart' show GlobalStorage;
 import '../claude_code/claude_code_transport.dart';
 import '../claude_code/claude_environment.dart';
 import '../claude_code/claude_path_setting.dart';
+import '../kernel_settings.dart';
 import 'antigravity_account_models.dart' show AntigravityModelQuota;
 
 /// Built-in provider id for Antigravity CLI (`agy`) in Settings → Models
@@ -1065,43 +1066,12 @@ abstract final class LocalAntigravity {
     Map<String, String> env,
     String name, {
     required bool win,
-  }) {
-    if (env[name] case final v? when v.isNotEmpty) return v;
-    if (win) {
-      final lower = name.toLowerCase();
-      for (final entry in env.entries) {
-        if (entry.key.toLowerCase() == lower && entry.value.isNotEmpty) {
-          return entry.value;
-        }
-      }
-      for (final entry in env.entries) {
-        if (entry.key.toLowerCase() == lower) {
-          return entry.value;
-        }
-      }
-    } else if (env.containsKey(name)) {
-      return env[name];
-    }
-    return null;
-  }
+  }) => KernelCliProbe.lookupEnvVar(env, name, forceWindows: win);
 
   static String _resolveHome(
     Map<String, String> env, {
     required bool win,
-  }) {
-    final baseHome = _lookupEnvVar(env, 'HOME', win: win);
-    if (baseHome != null && baseHome.isNotEmpty) return baseHome;
-    final baseUserProfile = _lookupEnvVar(env, 'USERPROFILE', win: win);
-    if (baseUserProfile != null && baseUserProfile.isNotEmpty) {
-      return baseUserProfile;
-    }
-    if (baseHome != null || baseUserProfile != null) {
-      return '';
-    }
-    final hostHome = _lookupEnvVar(Platform.environment, 'HOME', win: win);
-    if (hostHome != null && hostHome.isNotEmpty) return hostHome;
-    return _lookupEnvVar(Platform.environment, 'USERPROFILE', win: win) ?? '';
-  }
+  }) => KernelCliProbe.resolveHome(env, forceWindows: win);
 
   static String _readPathVar(
     Map<String, String> env, {
@@ -1111,13 +1081,8 @@ abstract final class LocalAntigravity {
       _lookupEnvVar(Platform.environment, 'PATH', win: win) ??
       '';
 
-  static String _expandHome(String path, Map<String, String> env) {
-    if (path == '~' || path.startsWith('~/') || path.startsWith(r'~\')) {
-      final home = _resolveHome(env, win: Platform.isWindows);
-      return '$home${path.substring(1)}';
-    }
-    return path;
-  }
+  static String _expandHome(String path, Map<String, String> env) =>
+      KernelCliProbe.expandHome(path, env);
 
   @visibleForTesting
   static List<String> candidatesForTesting(
@@ -1303,52 +1268,25 @@ abstract final class LocalAntigravity {
     }
   }
 
-  /// Status of `agy` on this machine for Settings → General.
+  /// Status of `agy` on this machine for Settings → Kernels.
   static Future<LocalClaudeStatus?> status() async {
     if (kIsWeb) return null;
     final env = await ClaudeEnvironment.of();
     _shellEnv = env;
-    final configured = AntigravityPathSetting.current();
-    if (configured != null) {
-      final expanded = _expandHome(configured, env);
-      if (!File(expanded).existsSync()) {
-        _installed = false;
-        return LocalClaudeFailed('找不到可执行文件：$expanded');
-      }
-      final version = await _versionOf(expanded, env);
-      _installed = true;
-      unawaited(_refreshModels(expanded, env));
-      return LocalClaudeFound(expanded, version);
-    }
-    final exe = _findExecutable(env);
-    if (exe == null) {
-      _installed = false;
-      return const LocalClaudeMissing();
-    }
-    _installed = true;
-    final version = await _versionOf(exe, env);
-    unawaited(_refreshModels(exe, env));
-    return LocalClaudeFound(exe, version);
+    final result = await KernelCliProbe.probeStatus(
+      configuredPath: AntigravityPathSetting.current(),
+      env: env,
+      autoFind: (e) => _findExecutable(e),
+      onFound: (exe, e) => unawaited(_refreshModels(exe, e)),
+    );
+    _installed = result is LocalClaudeFound;
+    return result;
   }
 
-  static Future<String?> _versionOf(
-    String executable,
-    Map<String, String> env,
-  ) async {
-    try {
-      final result = await Process.run(
-        executable,
-        const ['--version'],
-        environment: env,
-      ).timeout(const Duration(seconds: 5));
-      if (result.exitCode == 0) {
-        final out = '${result.stdout}'.trim();
-        if (out.isNotEmpty) return out.split('\n').first.trim();
-      }
-    } on Object {
-      // Ignore version probe errors.
-    }
-    return null;
+  /// Resolves the local `~/.gemini/antigravity-cli` data directory.
+  static Future<String?> dataDirectory() async {
+    final env = _shellEnv ?? await ClaudeEnvironment.of();
+    return KernelCliProbe.defaultDataDirectory(antigravityBuiltinProviderId, env);
   }
 
   /// Locates the `agy` executable to launch a session, or throws
@@ -1365,7 +1303,7 @@ abstract final class LocalAntigravity {
           'Antigravity CLI (agy) 未找到',
           detail:
               '在路径 $expanded 未找到可执行文件。\n'
-              '请在「设置 → 通用 → Antigravity CLI」中修正路径，或清空以自动查找。',
+              '请在「设置 → 内核」中修正路径，或清空以自动查找。',
         );
       }
       return (executable: expanded, environment: env);
@@ -1376,7 +1314,7 @@ abstract final class LocalAntigravity {
         '本机未找到 Antigravity CLI (agy)',
         detail:
             '请确认已安装 Antigravity (~/.local/bin/agy 或 ~/.gemini/bin/agy)，'
-            '或在「设置 → 通用」中指定 agy 可执行文件路径。',
+            '或在「设置 → 内核」中指定 agy 可执行文件路径。',
       );
     }
     return (executable: exe, environment: env);

@@ -13558,4 +13558,145 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get chatRestoreFromArchive => '从归档恢复';
+
+  @override
+  String get settingsSectionKernels => '内核';
+
+  @override
+  String get settingsKernelsKeywords =>
+      'kernel kernels cli startup path location prewarm keep alive antigravity codebuddy claude codex agy 内核 启动 位置 路径 预热 启动参数 进程';
+
+  @override
+  String get kernelsSettingsDescription =>
+      '集中管理现有 4 个内置内核的启动策略、可执行文件位置、配置目录与运行状态（暂不新增自定义内核）。';
+
+  @override
+  String get kernelsStartupGroup => '启动与运行时';
+
+  @override
+  String get kernelsBuiltInGroup => '内置内核';
+
+  @override
+  String get kernelsDefaultKernel => '新对话默认启动内核';
+
+  @override
+  String get kernelsDefaultKernelDescription =>
+      '新建对话时默认使用的内核；选择「记住上次选择」则会沿用最近一次手动切换的内核。';
+
+  @override
+  String get kernelsDefaultLastUsed => '记住上次选择';
+
+  @override
+  String get kernelsCoreModeLabel => '基础执行核心';
+
+  @override
+  String get kernelsPrewarmLabel => '应用启动时探测并预热内核';
+
+  @override
+  String get kernelsPrewarmDescription =>
+      '启动 Ayte 时自动检测已启用内核、刷新模型列表，并提前准备默认会话内核。';
+
+  @override
+  String get kernelsKeepAliveLabel => '切换对话后保持空闲进程';
+
+  @override
+  String get kernelsKeepAliveDescription =>
+      '切换到其他对话时保留已启动的内核后台进程，切回时可免冷启动等待（会占用部分内存）。';
+
+  @override
+  String get kernelsActiveProcessesLabel => '当前运行中内核进程';
+
+  @override
+  String kernelsActiveProcessesCount(int count) {
+    return '当前共有 $count 个内核子进程正在运行';
+  }
+
+  @override
+  String get kernelsActiveProcessesNone => '当前所有内核均处于空闲状态';
+
+  @override
+  String get kernelsStopAllButton => '停止全部';
+
+  @override
+  String get kernelsEnabledLabel => '在新建对话中启用';
+
+  @override
+  String get kernelsEnabledLastGuard => '至少需要保留一个启用的内核。';
+
+  @override
+  String kernelsRunningBadge(int count) {
+    return '运行中 $count';
+  }
+
+  @override
+  String get kernelsExecutableLabel => '可执行文件位置';
+
+  @override
+  String kernelsExecutableDescription(String command) {
+    return '留空则从 PATH 与常见安装路径自动查找 `$command`；修改后对新启动的进程生效。';
+  }
+
+  @override
+  String get kernelsPathCustomActive => '自定义路径';
+
+  @override
+  String get kernelsPathAutoActive => '自动探测';
+
+  @override
+  String kernelsMissingHint(String name, String hint) {
+    return '未检测到 $name CLI（$hint）';
+  }
+
+  @override
+  String get kernelsBrowseButton => '选择文件…';
+
+  @override
+  String get kernelsRefreshButton => '重新检测';
+
+  @override
+  String get kernelsRevealButton => '打开位置';
+
+  @override
+  String get kernelsResetAutoButton => '恢复自动';
+
+  @override
+  String kernelsStopButton(int count) {
+    return '停止进程 ($count)';
+  }
+
+  @override
+  String get kernelsInstallButton => '安装 CLI';
+
+  @override
+  String get kernelsInstallingButton => '正在安装…';
+
+  @override
+  String kernelsInstallDone(String name) {
+    return '$name CLI 安装完成，正在重新检测…';
+  }
+
+  @override
+  String get kernelsDataDirLabel => '本地配置与会话目录';
+
+  @override
+  String get kernelsDataDirMissing => '目录尚未创建';
+
+  @override
+  String get kernelsOpenFolderButton => '打开目录';
+
+  @override
+  String get kernelsExtraArgsLabel => '额外启动参数';
+
+  @override
+  String get kernelsExtraArgsDescription =>
+      '启动该内核子进程时追加的命令行参数（留空仅使用默认参数，对新启动的会话生效）。';
+
+  @override
+  String get kernelsExtraArgsHint => '例如 --verbose';
+
+  @override
+  String get kernelsManageAccountsButton => '管理账号…';
+
+  @override
+  String get composerManageKernels => '管理内核…';
 }

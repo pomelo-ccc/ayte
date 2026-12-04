@@ -2,13 +2,85 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/foundation.dart' show kIsWeb, visibleForTesting;
 import 'package:path/path.dart' as p;
 
 import '../../network/network_proxy_io.dart';
+import '../kernel_settings.dart';
 import 'claude_code_transport.dart';
 import 'claude_environment.dart';
+import 'claude_path_setting.dart';
 import 'claude_settings_file.dart';
+
+/// Settings → Kernels → Claude Code CLI: custom executable path
+/// (`claudeCode.path` in settings.json).
+abstract final class ClaudeCodePathSetting {
+  static const settingKey = 'claudeCode.path';
+
+  static String? parse(Object? value) => switch (value) {
+    final String path when path.trim().isNotEmpty => path.trim(),
+    _ => null,
+  };
+
+  /// The path set now: main.dart reads it from settings.json.
+  static String? Function() current = () => null;
+}
+
+/// Locates and inspects the native Claude Code CLI (`claude`) on this machine.
+abstract final class LocalClaudeCli {
+  static bool? _installed;
+  static Map<String, String>? _shellEnv;
+
+  static bool installed() {
+    if (kIsWeb) return false;
+    final configured = ClaudeCodePathSetting.current();
+    if (configured != null) {
+      final env = _shellEnv ?? Platform.environment;
+      return File(KernelCliProbe.expandHome(configured, env)).existsSync();
+    }
+    return _installed ??=
+        ClaudeCliTransport.locateExecutable(
+          ClaudeCliTransport.enrichEnvironment(
+            _shellEnv ?? Platform.environment,
+          ),
+        ) !=
+        null;
+  }
+
+  static Future<void> lookForInstall() async {
+    if (kIsWeb) return;
+    try {
+      final env = ClaudeCliTransport.enrichEnvironment(
+        await ClaudeEnvironment.of(),
+      );
+      _shellEnv = env;
+      _installed = ClaudeCliTransport.locateExecutable(env) != null;
+    } on Object {
+      // Ignore startup probe errors.
+    }
+  }
+
+  static Future<LocalClaudeStatus?> status() async {
+    if (kIsWeb) return null;
+    final env = ClaudeCliTransport.enrichEnvironment(
+      await ClaudeEnvironment.of(),
+    );
+    _shellEnv = env;
+    final result = await KernelCliProbe.probeStatus(
+      configuredPath: ClaudeCodePathSetting.current(),
+      env: env,
+      autoFind: (e) => ClaudeCliTransport._locateAutoClaude(e),
+      includeParentEnvironment: Platform.isWindows,
+    );
+    _installed = result is LocalClaudeFound;
+    return result;
+  }
+
+  static Future<String?> dataDirectory() async {
+    final env = _shellEnv ?? await ClaudeEnvironment.of();
+    return KernelCliProbe.defaultDataDirectory('claude-code', env);
+  }
+}
 
 /// Starts a session on the local Claude Code CLI (`claude -p --input-format
 /// stream-json --output-format stream-json ...`).
@@ -24,6 +96,8 @@ class ClaudeCliTransport implements ClaudeCodeTransport {
     this._settingsFilePath,
   ) {
     _live.add(this);
+    _registerRuntimeHandler();
+    KernelRuntime.instance.notifyChanged();
     _stdoutSub = _process.stdout
         .transform(const Utf8Decoder(allowMalformed: true))
         .transform(const LineSplitter())
@@ -40,21 +114,31 @@ class ClaudeCliTransport implements ClaudeCodeTransport {
 
   static final Set<ClaudeCliTransport> _live = {};
   static final Set<Future<void>> _pendingStops = {};
-  static bool? _installed;
+  static bool _runtimeRegistered = false;
+
+  static void _registerRuntimeHandler() {
+    if (_runtimeRegistered) return;
+    _runtimeRegistered = true;
+    KernelRuntime.instance.register(
+      'claude-code',
+      activeCount: () => _live.length,
+      stopAll: stopAll,
+    );
+  }
 
   /// Whether the local `claude` CLI executable is available on PATH.
-  static bool installed() =>
-      _installed ??= _locateClaude(_enrichedPath(Platform.environment)) != null;
+  static bool installed() => LocalClaudeCli.installed();
 
   /// Returns a copy of [base] with common local CLI binary directories added to
   /// `PATH`.
   static Map<String, String> enrichEnvironment(Map<String, String> base) =>
       _enrichedPath(base);
 
-  /// Locates the `claude` CLI executable in [env]'s `PATH`.
+  /// Locates the `claude` CLI executable in [env]'s `PATH`, honoring any
+  /// explicit [ClaudeCodePathSetting].
   static String? locateExecutable(Map<String, String> env) {
     final found = _locateClaude(env);
-    if (found != null) _installed = true;
+    if (found != null) LocalClaudeCli._installed = true;
     return found;
   }
 
@@ -71,6 +155,7 @@ class ClaudeCliTransport implements ClaudeCodeTransport {
       for (final stop in pendingStops)
         stop.timeout(const Duration(seconds: 5), onTimeout: () {}),
     ]);
+    KernelRuntime.instance.notifyChanged();
   }
 
   final Process _process;
@@ -123,12 +208,23 @@ class ClaudeCliTransport implements ClaudeCodeTransport {
       combined[entry.key] = entry.value;
     }
     final env = _enrichedPath(combined);
+    final configured = ClaudeCodePathSetting.current();
     final executable = _locateClaude(env);
     if (executable == null) {
+      if (configured != null && configured.isNotEmpty) {
+        final expanded = KernelCliProbe.expandHome(configured, env);
+        throw ClaudeUnavailable(
+          'Claude Code CLI (claude) 未找到',
+          detail:
+              '在路径 $expanded 未找到可执行文件。\n'
+              '请在「设置 → 内核」中修正路径，或清空以自动查找。',
+        );
+      }
       throw const ClaudeUnavailable(
         '未检测到 Claude Code CLI (claude)',
         detail:
-            '请先安装 Claude Code CLI（如 npm install -g @anthropic-ai/claude-code 或官方安装脚本），并确保 claude 在 PATH 中。',
+            '请先安装 Claude Code CLI（如 npm install -g @anthropic-ai/claude-code 或官方安装脚本），'
+            '或在「设置 → 内核」中指定可执行文件路径。',
       );
     }
     env.addAll(ClaudeLaunch.environment);
@@ -139,11 +235,15 @@ class ClaudeCliTransport implements ClaudeCodeTransport {
       settingsFilePath = await ClaudeSettingsFile.write(launch.settings);
       effectiveLaunch = launch.withSettingsFile(settingsFilePath);
     }
+    final extraCliArgs = KernelSettings.extraArgsFor('claude-code');
+    final launchArgs = extraCliArgs.isEmpty
+        ? effectiveLaunch.arguments
+        : [...effectiveLaunch.arguments, ...extraCliArgs];
 
     try {
       final process = await Process.start(
         executable,
-        effectiveLaunch.arguments,
+        launchArgs,
         workingDirectory: launch.cwd,
         environment: env,
         includeParentEnvironment: false,
@@ -195,6 +295,7 @@ class ClaudeCliTransport implements ClaudeCodeTransport {
     _closed = true;
     if (_exited.isCompleted) {
       _live.remove(this);
+      KernelRuntime.instance.notifyChanged();
       return;
     }
     if (_finalizeFuture case final fin?) {
@@ -222,6 +323,7 @@ class ClaudeCliTransport implements ClaudeCodeTransport {
       await _finalizeExit(code);
     } finally {
       _live.remove(this);
+      KernelRuntime.instance.notifyChanged();
       if (!_exited.isCompleted) {
         _exited.complete();
       }
@@ -309,6 +411,7 @@ class ClaudeCliTransport implements ClaudeCodeTransport {
       }
     } finally {
       _live.remove(this);
+      KernelRuntime.instance.notifyChanged();
       if (!_exited.isCompleted) _exited.complete();
     }
   }
@@ -421,6 +524,23 @@ class ClaudeCliTransport implements ClaudeCodeTransport {
   }
 
   static String? _locateClaude(
+    Map<String, String> env, {
+    bool? forceWindows,
+  }) {
+    final win = forceWindows ?? Platform.isWindows;
+    final configured = ClaudeCodePathSetting.current();
+    if (configured != null && configured.isNotEmpty) {
+      final expanded = KernelCliProbe.expandHome(
+        configured,
+        env,
+        forceWindows: win,
+      );
+      return File(expanded).existsSync() ? expanded : null;
+    }
+    return _locateAutoClaude(env, forceWindows: win);
+  }
+
+  static String? _locateAutoClaude(
     Map<String, String> env, {
     bool? forceWindows,
   }) {

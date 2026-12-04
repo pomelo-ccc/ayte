@@ -23,6 +23,7 @@ import '../kernel/antigravity/antigravity_cli.dart'
 import '../kernel/codebuddy/codebuddy_cli.dart'
     show CodeBuddyModels, codebuddyBuiltinProviderId;
 import '../kernel/kernel_registry.dart';
+import '../kernel/kernel_settings.dart';
 import '../kernel/kernel_types.dart';
 import '../l10n/l10n.dart';
 import '../models/model_providers.dart';
@@ -321,10 +322,23 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     this.icons
       ..onRemoved = _forgetIconImage
       ..addListener(notifyListeners);
+    _kernelSettingsChanges?.addListener(notifyListeners);
   }
+
+  final Listenable? _kernelSettingsChanges = KernelSettings.changes;
 
   /// The kernels new agents may run on.
   final List<KernelDescriptor> kernels;
+
+  /// The kernels currently enabled for new conversations (always keeping at
+  /// least one kernel available).
+  List<KernelDescriptor> get selectableKernels {
+    final enabled = [
+      for (final k in kernels)
+        if (KernelSettings.isEnabled(k.id)) k,
+    ];
+    return enabled.isNotEmpty ? enabled : [kernels.first];
+  }
 
   /// Titles a new agent after its first message (images alone are titled
   /// after their file, see [agentImageTitle]); without it, the first
@@ -435,6 +449,9 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       create();
     } else {
       notifyListeners();
+    }
+    if (!_disposed && KernelSettings.prewarmOnStartup()) {
+      _selected?.session.prewarm();
     }
   }
 
@@ -1389,8 +1406,22 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     notifyListeners();
   }
 
-  /// The kernel a new agent starts with: the last one picked.
-  KernelDescriptor get preferredKernel => _preferredKernel;
+  /// The kernel a new agent starts with: the configured default kernel if
+  /// pinned, else the last one picked (falling back to an enabled kernel).
+  KernelDescriptor get preferredKernel {
+    final configured = KernelSettings.defaultKernel();
+    if (configured != null) {
+      final match = _kernelNamed(configured);
+      if (match != null && KernelSettings.isEnabled(match.id)) {
+        return match;
+      }
+    }
+    if (KernelSettings.isEnabled(_preferredKernel.id)) {
+      return _preferredKernel;
+    }
+    return selectableKernels.first;
+  }
+
   KernelDescriptor _preferredKernel;
 
   /// The mode, model, context and effort a new agent starts with: the
@@ -3835,7 +3866,9 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       throw StateError('No project to create an agent in');
     }
     for (final thread in _threads) {
-      if (thread.project == project && _isUntouched(thread)) {
+      if (thread.project == project &&
+          _isUntouched(thread) &&
+          KernelSettings.isEnabled(thread.kernel.id)) {
         select(thread);
         return thread;
       }
@@ -3870,7 +3903,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     final resolvedKernel =
         kernel ??
         _kernelNamed(agentSetup?.call(project.path)?.kernel) ??
-        _preferredKernel;
+        preferredKernel;
     final settings = _setUp(project.path, {
       ..._preferredSettings,
       // Settings → Models' pick, if any, over the last one.
@@ -4627,6 +4660,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     if (resumes.resume == _resumeAfterReset) resumes.resume = null;
     if (updateResumes.resume == _resumeAfterUpdate) updateResumes.resume = null;
     icons.removeListener(notifyListeners);
+    _kernelSettingsChanges?.removeListener(notifyListeners);
     for (final MapEntry(key: path, value: listener) in _unreached.entries) {
       SshHosts.instance[RemoteLocation.hostOf(path)!].removeListener(listener);
     }

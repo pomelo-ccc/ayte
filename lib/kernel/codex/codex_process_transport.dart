@@ -2,12 +2,97 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/foundation.dart' show kIsWeb, visibleForTesting;
 import 'package:path/path.dart' as p;
 
 import '../../network/network_proxy_io.dart';
 import '../claude_code/claude_environment.dart';
+import '../claude_code/claude_path_setting.dart';
+import '../kernel_settings.dart';
+import 'codex_catalog.dart';
 import 'codex_transport.dart';
+
+/// Settings → Kernels → Codex CLI: custom executable path
+/// (`codex.path` in settings.json).
+abstract final class CodexPathSetting {
+  static const settingKey = 'codex.path';
+
+  static String? parse(Object? value) => switch (value) {
+    final String path when path.trim().isNotEmpty => path.trim(),
+    _ => null,
+  };
+
+  /// The path set now: main.dart reads it from settings.json.
+  static String? Function() current = () => null;
+}
+
+/// Locates and inspects the Codex CLI (`codex`) on this machine.
+abstract final class LocalCodex {
+  static bool? _installed;
+  static Map<String, String>? _shellEnv;
+
+  static bool installed() {
+    if (kIsWeb) return false;
+    final configured = CodexPathSetting.current();
+    if (configured != null) {
+      final env = _shellEnv ?? Platform.environment;
+      return File(KernelCliProbe.expandHome(configured, env)).existsSync();
+    }
+    return _installed ??=
+        ProcessCodexTransport.locateCodex(
+          ProcessCodexTransport.enrichedPath(
+            _shellEnv ?? Platform.environment,
+          ),
+        ) !=
+        null;
+  }
+
+  static Future<void> lookForInstall() async {
+    if (kIsWeb) return;
+    try {
+      final env = ProcessCodexTransport.enrichedPath(
+        await ClaudeEnvironment.of(),
+      );
+      _shellEnv = env;
+      _installed = ProcessCodexTransport.locateCodex(env) != null;
+    } on Object {
+      // Ignore startup probe errors.
+    }
+  }
+
+  static Future<LocalClaudeStatus?> status() async {
+    if (kIsWeb) return null;
+    final env = ProcessCodexTransport.enrichedPath(
+      await ClaudeEnvironment.of(),
+    );
+    _shellEnv = env;
+    final result = await KernelCliProbe.probeStatus(
+      configuredPath: CodexPathSetting.current(),
+      env: env,
+      autoFind: (e) => ProcessCodexTransport._locateAutoCodex(e),
+      resolveVersionCommand: (exe, e) async {
+        final spec = ProcessCodexTransport.resolveLaunch(
+          exe,
+          e,
+          appServerArgs: const ['--version'],
+        );
+        return (
+          executable: spec.executable,
+          args: spec.arguments,
+          throughShell: spec.runInShell,
+        );
+      },
+      includeParentEnvironment: Platform.isWindows,
+    );
+    _installed = result is LocalClaudeFound;
+    return result;
+  }
+
+  static Future<String?> dataDirectory() async {
+    final env = _shellEnv ?? await ClaudeEnvironment.of();
+    return CodexCatalog.resolveHomeFromEnv(env);
+  }
+}
 
 /// Resolved command invocation for spawning `codex`.
 class CodexLaunchSpec {
@@ -65,11 +150,20 @@ class ProcessCodexTransport implements CodexTransport {
 
   static final Set<ProcessCodexTransport> _live = {};
   static final Set<Future<void>> _pendingStops = {};
-  static bool? _installed;
+  static bool _runtimeRegistered = false;
+
+  static void _registerRuntimeHandler() {
+    if (_runtimeRegistered) return;
+    _runtimeRegistered = true;
+    KernelRuntime.instance.register(
+      'codex',
+      activeCount: () => _live.where((t) => t._process != null).length,
+      stopAll: stopAll,
+    );
+  }
 
   /// Whether the local `codex` CLI executable is available on PATH.
-  static bool installed() =>
-      _installed ??= locateCodex(enrichedPath(Platform.environment)) != null;
+  static bool installed() => LocalCodex.installed();
 
   static Future<void> stopAll() async {
     final live = [..._live];
@@ -84,6 +178,7 @@ class ProcessCodexTransport implements CodexTransport {
       for (final stop in pendingStops)
         stop.timeout(const Duration(seconds: 3), onTimeout: () {}),
     ]);
+    KernelRuntime.instance.notifyChanged();
   }
 
   /// Completes when the currently active (or last started) process exits.
@@ -200,11 +295,13 @@ class ProcessCodexTransport implements CodexTransport {
           }
         }
       }
+      final configured = CodexPathSetting.current();
       final binary = locateCodex(env);
       if (binary == null) {
         if (epoch == _epoch && !_closed) {
-          const msg =
-              '未检测到 Codex CLI (codex)。请先安装 @openai/codex 或 Codex 桌面端并确保 codex 在 PATH 中。';
+          final msg = (configured != null && configured.isNotEmpty)
+              ? '在路径 ${KernelCliProbe.expandHome(configured, env)} 未找到 Codex CLI 可执行文件。请在「设置 → 内核」中修正路径，或清空以自动查找。'
+              : '未检测到 Codex CLI (codex)。请先安装 @openai/codex 或 Codex 桌面端，或在「设置 → 内核」中指定可执行文件路径。';
           _failPending(msg);
           _emitExit(
             code: -1,
@@ -217,10 +314,12 @@ class ProcessCodexTransport implements CodexTransport {
       }
 
       final dynamicArgs = extraArgsBuilder?.call() ?? const <String>[];
+      final userExtraArgs = KernelSettings.extraArgsFor('codex');
       final appServerArgs = <String>[
         'app-server',
         ...extraArgs,
         ...dynamicArgs,
+        ...userExtraArgs,
       ];
       final launch = resolveLaunch(
         binary,
@@ -267,6 +366,8 @@ class ProcessCodexTransport implements CodexTransport {
       _process = proc;
       startedProc = true;
       _live.add(this);
+      _registerRuntimeHandler();
+      KernelRuntime.instance.notifyChanged();
       unawaited(proc.stdin.done.catchError((_) {}));
 
       final stdoutDone = Completer<void>();
@@ -329,6 +430,7 @@ class ProcessCodexTransport implements CodexTransport {
             _live.remove(this);
             _starting = null;
           }
+          KernelRuntime.instance.notifyChanged();
           final expectedStop = _stoppingExpected || _closed || epoch != _epoch;
           if (!expectedStop) {
             final tail = _stderrTail.join('\n').trim();
@@ -443,6 +545,7 @@ class ProcessCodexTransport implements CodexTransport {
     _starting = null;
     final proc = _process;
     _process = null;
+    if (proc != null) KernelRuntime.instance.notifyChanged();
     final procExitedToAwait = _procExitedCompleter;
     final spawnsToAwait = [..._inFlightSpawns];
     final cleanupsToAwait = [..._pendingCleanups];
@@ -525,6 +628,7 @@ class ProcessCodexTransport implements CodexTransport {
     _starting = null;
     final proc = _process;
     _process = null;
+    if (proc != null) KernelRuntime.instance.notifyChanged();
     final hasPendingWork =
         proc != null ||
         _inFlightSpawns.isNotEmpty ||
@@ -772,6 +876,23 @@ class ProcessCodexTransport implements CodexTransport {
   /// directory order while preferring native `.exe` binaries before
   /// `.cmd`/`.bat`/`.ps1` shims within each directory.
   static String? locateCodex(
+    Map<String, String> env, {
+    bool? forceWindows,
+  }) {
+    final win = forceWindows ?? Platform.isWindows;
+    final configured = CodexPathSetting.current();
+    if (configured != null && configured.isNotEmpty) {
+      final expanded = KernelCliProbe.expandHome(
+        configured,
+        env,
+        forceWindows: win,
+      );
+      return File(expanded).existsSync() ? expanded : null;
+    }
+    return _locateAutoCodex(env, forceWindows: win);
+  }
+
+  static String? _locateAutoCodex(
     Map<String, String> env, {
     bool? forceWindows,
   }) {

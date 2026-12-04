@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 import '../claude_code/claude_code_transport.dart';
 import '../claude_code/claude_environment.dart';
 import '../claude_code/claude_path_setting.dart';
+import '../kernel_settings.dart';
 import 'codebuddy_account_models.dart';
 
 /// Built-in provider id for CodeBuddy CLI (`codebuddy` / `cbc`) in Settings →
@@ -1093,40 +1094,51 @@ abstract final class LocalCodeBuddy {
   }
 
   static Future<LocalClaudeStatus?> status() async {
-    try {
-      final cli = await locate();
-      final result = await Process.run(
-        cli.executable,
-        const ['--version'],
-        environment: cli.environment,
-        includeParentEnvironment: Platform.isWindows,
-        runInShell: cli.throughShell,
-      ).timeout(const Duration(seconds: 8));
-      if (result.exitCode != 0) {
-        _installed = false;
-        return LocalClaudeFailed('${result.stderr}'.trim());
-      }
-      final ver =
-          const LineSplitter()
-              .convert('${result.stdout}'.trim())
-              .where((l) => l.trim().isNotEmpty)
-              .firstOrNull ??
-          'unknown';
-      _installed = true;
-      return LocalClaudeFound(cli.executable, ver);
-    } on ClaudeUnavailable catch (error) {
-      _installed = false;
-      return error.detail == null || error.message.contains('未检测到')
-          ? const LocalClaudeMissing()
-          : LocalClaudeFailed(error.detail!);
-    } on Object catch (error) {
-      return LocalClaudeFailed('$error');
-    }
+    if (kIsWeb) return null;
+    final baseEnv = await ClaudeEnvironment.of();
+    final env = _enrichedPathEnvironment(baseEnv);
+    final result = await KernelCliProbe.probeStatus(
+      configuredPath: CodeBuddyPathSetting.current(),
+      env: env,
+      autoFind: (e) => _locateAutoSync(e),
+      includeParentEnvironment: Platform.isWindows,
+    );
+    _installed = result is LocalClaudeFound;
+    return result;
+  }
+
+  /// Resolves the local `~/.codebuddy` data directory.
+  static Future<String?> dataDirectory() async {
+    final env = await ClaudeEnvironment.of();
+    return KernelCliProbe.defaultDataDirectory(codebuddyBuiltinProviderId, env);
   }
 
   static Future<CodeBuddyCli> locate() async {
     final baseEnv = await ClaudeEnvironment.of();
     final env = _enrichedPathEnvironment(baseEnv);
+    if (CodeBuddyPathSetting.current() case final custom?
+        when custom.isNotEmpty) {
+      final expanded = KernelCliProbe.expandHome(custom, env);
+      if (!File(expanded).existsSync()) {
+        _installed = false;
+        throw ClaudeUnavailable(
+          'CodeBuddy CLI 未找到',
+          detail:
+              '在路径 $expanded 未找到可执行文件。\n'
+              '请在「设置 → 内核」中修正路径，或清空以自动查找。',
+        );
+      }
+      _installed = true;
+      final isCmd =
+          Platform.isWindows &&
+          (expanded.toLowerCase().endsWith('.cmd') ||
+              expanded.toLowerCase().endsWith('.bat'));
+      return CodeBuddyCli(
+        executable: expanded,
+        environment: env,
+        throughShell: isCmd,
+      );
+    }
     final found = _locateSync(env);
     if (found != null) {
       _installed = true;
@@ -1145,7 +1157,7 @@ abstract final class LocalCodeBuddy {
       '未检测到 CodeBuddy CLI (codebuddy / cbc)',
       detail:
           '请先在终端安装腾讯云 CodeBuddy Code CLI：\n$installCommand\n\n'
-          '或在「设置 → 通用 → CodeBuddy CLI」中指定可执行文件路径。',
+          '或在「设置 → 内核」中指定可执行文件路径。',
     );
   }
 
@@ -1338,17 +1350,23 @@ abstract final class LocalCodeBuddy {
     bool? forceWindows,
   }) {
     final win = forceWindows ?? Platform.isWindows;
-    final home = _resolveHome(env, win: win);
-
     if (CodeBuddyPathSetting.current() case final custom?
         when custom.isNotEmpty) {
-      final expanded =
-          (custom == '~' || custom.startsWith('~/') || custom.startsWith(r'~\'))
-          ? '$home${custom.substring(1)}'
-          : custom;
-      if (File(expanded).existsSync()) return expanded;
+      final expanded = KernelCliProbe.expandHome(
+        custom,
+        env,
+        forceWindows: win,
+      );
+      return File(expanded).existsSync() ? expanded : null;
     }
+    return _locateAutoSync(env, forceWindows: win);
+  }
 
+  static String? _locateAutoSync(
+    Map<String, String> env, {
+    bool? forceWindows,
+  }) {
+    final win = forceWindows ?? Platform.isWindows;
     final enriched = _enrichedPathEnvironment(env, forceWindows: win);
     for (final name in const ['codebuddy', 'cbc', 'codebuddy-code']) {
       if (_findBinaryInEnv(name, enriched, forceWindows: win) case final hit?) {

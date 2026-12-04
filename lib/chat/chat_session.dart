@@ -7,6 +7,7 @@ import 'package:path/path.dart' as p;
 import '../kernel/agent_kernel.dart';
 import '../kernel/kernel_event.dart';
 import '../kernel/kernel_registry.dart';
+import '../kernel/kernel_settings.dart';
 import '../kernel/kernel_types.dart';
 import '../kernel/prompt_suggestions.dart';
 import '../kernel/transcript.dart';
@@ -155,6 +156,16 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
       queuedInPlace: _queuedInPlace,
     );
     _connect(kernel ?? this.kernels.first);
+    _kernelSettingsChanges?.addListener(_onKernelSettingsChanged);
+  }
+
+  final Listenable? _kernelSettingsChanges = KernelSettings.changes;
+
+  void _onKernelSettingsChanged() {
+    if (_disposed) return;
+    _cachedKernelIds = null;
+    _cachedKernelOptions = null;
+    notifyListeners();
   }
 
   /// Whether its messages sent while the agent works show where they
@@ -336,6 +347,11 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   /// Tries the kernel again after it failed.
   void restart() => _kernel.restart();
 
+  /// Proactively warms up the underlying kernel before the view attaches.
+  void prewarm() {
+    if (!_disposed) _kernel.prepare();
+  }
+
   int _views = 0;
 
   /// A view shows the conversation: the kernel gets ready.
@@ -346,11 +362,14 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   }
 
   /// A view no longer shows it. With none left, an idle kernel frees what
-  /// it holds (a view may come right back, e.g. as the layout changes).
+  /// it holds (a view may come right back, e.g. as the layout changes), unless
+  /// background keep-alive is turned on in Settings → Kernels.
   void detach() {
     _views--;
     scheduleMicrotask(() {
-      if (_views == 0 && !_disposed) _kernel.release();
+      if (_views == 0 && !_disposed && !KernelSettings.keepAlive()) {
+        _kernel.release();
+      }
     });
   }
 
@@ -359,18 +378,40 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   bool get kernelLocked =>
       _transcript.length > 0 || kernelContext.resume != null;
 
-  late final List<KernelOption> _kernelOptions = [
-    for (final descriptor in kernels) descriptor.option,
-  ];
+  /// Kernels offered in this session's picker (respecting disabled kernels
+  /// while always keeping the currently active kernel).
+  List<KernelDescriptor> get selectableKernels {
+    final enabled = [
+      for (final descriptor in kernels)
+        if (KernelSettings.isEnabled(descriptor.id) ||
+            descriptor.id == kernel.id)
+          descriptor,
+    ];
+    return enabled.isNotEmpty ? enabled : kernels;
+  }
+
+  List<String>? _cachedKernelIds;
+  List<KernelOption>? _cachedKernelOptions;
 
   /// Null once locked, or with nothing to choose from.
   KernelChoice? get kernelChoice {
-    if (kernelLocked || kernels.length < 2) return null;
+    final available = selectableKernels;
+    if (kernelLocked || available.length < 2) return null;
+    final ids = [for (final k in available) k.id];
+    if (_cachedKernelIds == null || !listEquals(_cachedKernelIds, ids)) {
+      _cachedKernelIds = ids;
+      _cachedKernelOptions = List.unmodifiable([
+        for (final descriptor in available) descriptor.option,
+      ]);
+    }
+    final options = _cachedKernelOptions!;
+    final index = available.indexWhere((k) => k.id == kernel.id);
+    if (index < 0) return null;
     return KernelChoice(
-      options: _kernelOptions,
-      selected: _kernelOptions[kernels.indexOf(kernel)],
+      options: options,
+      selected: options[index],
       onSelected: (option) =>
-          setKernel(kernels.firstWhere((k) => k.id == option.id)),
+          setKernel(available.firstWhere((k) => k.id == option.id)),
     );
   }
 
@@ -1436,6 +1477,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   @override
   void dispose() {
     _disposed = true;
+    _kernelSettingsChanges?.removeListener(_onKernelSettingsChanged);
     _quietTimer?.cancel();
     _review
       ?..removeListener(_reviewChanged)

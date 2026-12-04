@@ -69,7 +69,8 @@ import 'kernel/antigravity/antigravity_cli.dart';
 import 'kernel/antigravity/antigravity_transport.dart'
     if (dart.library.js_interop) 'kernel/antigravity/antigravity_transport_stub.dart'
     show AntigravityTransport;
-import 'kernel/claude_code/claude_cli_transport.dart' show ClaudeCliTransport;
+import 'kernel/claude_code/claude_cli_transport.dart'
+    show ClaudeCliTransport, ClaudeCodePathSetting, LocalClaudeCli;
 import 'kernel/claude_code/claude_code_kernel.dart';
 import 'kernel/claude_code/claude_core_setting.dart';
 import 'kernel/codebuddy/codebuddy_accounts.dart';
@@ -77,12 +78,14 @@ import 'kernel/codebuddy/codebuddy_cli.dart';
 import 'kernel/codebuddy/codebuddy_transport.dart'
     if (dart.library.js_interop) 'kernel/codebuddy/codebuddy_transport_stub.dart'
     show CodeBuddyTransport;
-import 'kernel/codex/codex_process_transport.dart' show ProcessCodexTransport;
+import 'kernel/codex/codex_process_transport.dart'
+    show CodexPathSetting, LocalCodex, ProcessCodexTransport;
 import 'kernel/claude_code/turn_stats_stub.dart'
     if (dart.library.io) 'kernel/claude_code/turn_stats_io.dart'
     show turnStatsIn;
 import 'kernel/commit_attribution.dart';
 import 'kernel/extension_switches.dart';
+import 'kernel/kernel_settings.dart';
 import 'kernel/prompt_suggestions.dart';
 import 'workspace/session_tools.dart';
 import 'chat/composer/composer_polish.dart' show ComposerPolishSetting;
@@ -591,8 +594,8 @@ void followSettingsFiles(SettingsFiles files) {
       }
     }
   };
-  // Settings → General → Antigravity CLI: custom executable path, Orchestrator
-  // planner/executor overrides, cached live models, account metadata & core.
+  // Settings → Kernels: executable paths, Orchestrator planner/executor
+  // overrides, startup/keep-alive preferences, cached live models & core.
   AntigravityPathSetting.current = () => AntigravityPathSetting.parse(
     files.settings[AntigravityPathSetting.settingKey],
   );
@@ -615,9 +618,61 @@ void followSettingsFiles(SettingsFiles files) {
   );
   unawaited(LocalCodeBuddy.lookForInstall());
   unawaited(CodeBuddyAccounts.instance.ensureInitialized());
+  // Claude Code & Codex custom paths and startup install probes.
+  ClaudeCodePathSetting.current = () => ClaudeCodePathSetting.parse(
+    files.settings[ClaudeCodePathSetting.settingKey],
+  );
+  CodexPathSetting.current = () => CodexPathSetting.parse(
+    files.settings[CodexPathSetting.settingKey],
+  );
+  if (KernelSettings.parseBool(files.settings[KernelSettings.prewarmKey])) {
+    unawaited(LocalClaudeCli.lookForInstall());
+    unawaited(LocalCodex.lookForInstall());
+  }
   ClaudeCore.current = () =>
       ClaudeCore.parse(files.settings[ClaudeCore.settingKey]);
   ClaudeCore.changes = files.settings;
+  // Shared kernel management settings (enabled kernels, default, keep-alive,
+  // startup prewarm, extra CLI args).
+  KernelSettings.disabled = () =>
+      KernelSettings.parseDisabled(files.settings[KernelSettings.disabledKey]);
+  KernelSettings.defaultKernel = () =>
+      KernelSettings.parseDefaultKernel(
+        files.settings[KernelSettings.defaultKey],
+      );
+  KernelSettings.keepAlive = () =>
+      KernelSettings.parseBool(files.settings[KernelSettings.keepAliveKey]);
+  KernelSettings.prewarmOnStartup = () =>
+      KernelSettings.parseBool(files.settings[KernelSettings.prewarmKey]);
+  KernelSettings.extraArgsMap = () => KernelSettings.parseExtraArgsMap(
+    files.settings[KernelSettings.extraArgsKey],
+  );
+  KernelSettings.changes = files.settings;
+  KernelSettings.saveDisabled = (ids) => files.settings.update(
+    KernelSettings.disabledKey,
+    KernelSettings.toDisabledJson(ids),
+  );
+  KernelSettings.saveDefault = (id) => files.settings.update(
+    KernelSettings.defaultKey,
+    KernelSettings.toDefaultJson(id),
+  );
+  KernelSettings.saveKeepAlive = (value) =>
+      files.settings.update(KernelSettings.keepAliveKey, value ? true : null);
+  KernelSettings.savePrewarm = (value) =>
+      files.settings.update(KernelSettings.prewarmKey, value ? true : null);
+  KernelSettings.saveExtraArgs = (kernelId, rawArgs) {
+    final next = Map<String, String>.from(KernelSettings.extraArgsMap());
+    final trimmed = rawArgs.trim();
+    if (trimmed.isEmpty) {
+      next.remove(kernelId);
+    } else {
+      next[kernelId] = trimmed;
+    }
+    return files.settings.update(
+      KernelSettings.extraArgsKey,
+      KernelSettings.toExtraArgsJson(next),
+    );
+  };
   // Settings → Models: the upstreams, kept in settings.json.
   ModelProviders.current = ModelProviders.settings(files.settings);
   // The upstream that follows magpie: its models got again as it starts,

@@ -23256,6 +23256,252 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Restore from archive'**
   String get chatRestoreFromArchive;
+
+  /// No description provided for @settingsSectionKernels.
+  ///
+  /// In en, this message translates to:
+  /// **'Kernels'**
+  String get settingsSectionKernels;
+
+  /// No description provided for @settingsKernelsKeywords.
+  ///
+  /// In en, this message translates to:
+  /// **'kernel kernels cli startup path location prewarm keep alive antigravity codebuddy claude codex agy 内核 启动 位置 路径 预热 启动参数'**
+  String get settingsKernelsKeywords;
+
+  /// No description provided for @kernelsSettingsDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Manage startup policy, executable locations, data directories, and live runtime state for Ayte\'s 4 built-in kernels.'**
+  String get kernelsSettingsDescription;
+
+  /// No description provided for @kernelsStartupGroup.
+  ///
+  /// In en, this message translates to:
+  /// **'Startup & Runtime'**
+  String get kernelsStartupGroup;
+
+  /// No description provided for @kernelsBuiltInGroup.
+  ///
+  /// In en, this message translates to:
+  /// **'Built-in Kernels'**
+  String get kernelsBuiltInGroup;
+
+  /// No description provided for @kernelsDefaultKernel.
+  ///
+  /// In en, this message translates to:
+  /// **'Default New-Chat Kernel'**
+  String get kernelsDefaultKernel;
+
+  /// No description provided for @kernelsDefaultKernelDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Kernel used when starting a new conversation. “Remember Last Used” follows the kernel picked most recently.'**
+  String get kernelsDefaultKernelDescription;
+
+  /// No description provided for @kernelsDefaultLastUsed.
+  ///
+  /// In en, this message translates to:
+  /// **'Remember Last Used'**
+  String get kernelsDefaultLastUsed;
+
+  /// No description provided for @kernelsCoreModeLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Core Runtime'**
+  String get kernelsCoreModeLabel;
+
+  /// No description provided for @kernelsPrewarmLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Probe & Pre-warm on Startup'**
+  String get kernelsPrewarmLabel;
+
+  /// No description provided for @kernelsPrewarmDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Automatically inspect enabled CLIs, refresh model catalogs, and warm the active conversation\'s kernel when Ayte launches.'**
+  String get kernelsPrewarmDescription;
+
+  /// No description provided for @kernelsKeepAliveLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Keep Idle Processes Alive'**
+  String get kernelsKeepAliveLabel;
+
+  /// No description provided for @kernelsKeepAliveDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Keep started kernel subprocesses warm when switching to another conversation to avoid cold-start latency (uses extra memory).'**
+  String get kernelsKeepAliveDescription;
+
+  /// No description provided for @kernelsActiveProcessesLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Active Kernel Processes'**
+  String get kernelsActiveProcessesLabel;
+
+  /// No description provided for @kernelsActiveProcessesCount.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} kernel process(es) currently running in background'**
+  String kernelsActiveProcessesCount(int count);
+
+  /// No description provided for @kernelsActiveProcessesNone.
+  ///
+  /// In en, this message translates to:
+  /// **'All kernels are currently idle'**
+  String get kernelsActiveProcessesNone;
+
+  /// No description provided for @kernelsStopAllButton.
+  ///
+  /// In en, this message translates to:
+  /// **'Stop All'**
+  String get kernelsStopAllButton;
+
+  /// No description provided for @kernelsEnabledLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Enable in New Chats'**
+  String get kernelsEnabledLabel;
+
+  /// No description provided for @kernelsEnabledLastGuard.
+  ///
+  /// In en, this message translates to:
+  /// **'At least one kernel must stay enabled.'**
+  String get kernelsEnabledLastGuard;
+
+  /// No description provided for @kernelsRunningBadge.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} running'**
+  String kernelsRunningBadge(int count);
+
+  /// No description provided for @kernelsExecutableLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Executable Location'**
+  String get kernelsExecutableLabel;
+
+  /// No description provided for @kernelsExecutableDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Leave empty to auto-discover `{command}` from PATH and standard install locations. Changes take effect on newly launched processes.'**
+  String kernelsExecutableDescription(String command);
+
+  /// No description provided for @kernelsPathCustomActive.
+  ///
+  /// In en, this message translates to:
+  /// **'Custom path'**
+  String get kernelsPathCustomActive;
+
+  /// No description provided for @kernelsPathAutoActive.
+  ///
+  /// In en, this message translates to:
+  /// **'Auto-detected'**
+  String get kernelsPathAutoActive;
+
+  /// No description provided for @kernelsMissingHint.
+  ///
+  /// In en, this message translates to:
+  /// **'{name} CLI not found ({hint})'**
+  String kernelsMissingHint(String name, String hint);
+
+  /// No description provided for @kernelsBrowseButton.
+  ///
+  /// In en, this message translates to:
+  /// **'Browse…'**
+  String get kernelsBrowseButton;
+
+  /// No description provided for @kernelsRefreshButton.
+  ///
+  /// In en, this message translates to:
+  /// **'Re-detect'**
+  String get kernelsRefreshButton;
+
+  /// No description provided for @kernelsRevealButton.
+  ///
+  /// In en, this message translates to:
+  /// **'Reveal'**
+  String get kernelsRevealButton;
+
+  /// No description provided for @kernelsResetAutoButton.
+  ///
+  /// In en, this message translates to:
+  /// **'Reset to Auto'**
+  String get kernelsResetAutoButton;
+
+  /// No description provided for @kernelsStopButton.
+  ///
+  /// In en, this message translates to:
+  /// **'Stop ({count})'**
+  String kernelsStopButton(int count);
+
+  /// No description provided for @kernelsInstallButton.
+  ///
+  /// In en, this message translates to:
+  /// **'Install CLI'**
+  String get kernelsInstallButton;
+
+  /// No description provided for @kernelsInstallingButton.
+  ///
+  /// In en, this message translates to:
+  /// **'Installing…'**
+  String get kernelsInstallingButton;
+
+  /// No description provided for @kernelsInstallDone.
+  ///
+  /// In en, this message translates to:
+  /// **'{name} CLI installed. Re-checking…'**
+  String kernelsInstallDone(String name);
+
+  /// No description provided for @kernelsDataDirLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Config & Session Directory'**
+  String get kernelsDataDirLabel;
+
+  /// No description provided for @kernelsDataDirMissing.
+  ///
+  /// In en, this message translates to:
+  /// **'Directory has not been created yet'**
+  String get kernelsDataDirMissing;
+
+  /// No description provided for @kernelsOpenFolderButton.
+  ///
+  /// In en, this message translates to:
+  /// **'Open Folder'**
+  String get kernelsOpenFolderButton;
+
+  /// No description provided for @kernelsExtraArgsLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Extra Launch Arguments'**
+  String get kernelsExtraArgsLabel;
+
+  /// No description provided for @kernelsExtraArgsDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Additional CLI flags appended when starting this kernel subprocess (applied to newly launched sessions).'**
+  String get kernelsExtraArgsDescription;
+
+  /// No description provided for @kernelsExtraArgsHint.
+  ///
+  /// In en, this message translates to:
+  /// **'e.g. --verbose'**
+  String get kernelsExtraArgsHint;
+
+  /// No description provided for @kernelsManageAccountsButton.
+  ///
+  /// In en, this message translates to:
+  /// **'Accounts…'**
+  String get kernelsManageAccountsButton;
+
+  /// No description provided for @composerManageKernels.
+  ///
+  /// In en, this message translates to:
+  /// **'Manage Kernels…'**
+  String get composerManageKernels;
 }
 
 class _AppLocalizationsDelegate

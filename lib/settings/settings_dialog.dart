@@ -32,6 +32,7 @@ enum SettingsSection {
   general,
   appearance,
   models,
+  kernels,
   antigravityAccounts,
   codebuddyAccounts,
   usage,
@@ -62,6 +63,7 @@ enum SettingsCategory {
   ]),
   ai([
     SettingsSection.models,
+    SettingsSection.kernels,
     SettingsSection.antigravityAccounts,
     SettingsSection.codebuddyAccounts,
     SettingsSection.usage,
@@ -287,6 +289,7 @@ class SettingsDialogState extends State<SettingsDialog> {
     SettingsSection.appearance => Codicons.symbolColor,
     SettingsSection.models =>
       ChannelSetup.channelBuild ? Codicons.person : Codicons.sparkle,
+    SettingsSection.kernels => Codicons.chip,
     SettingsSection.antigravityAccounts => Codicons.account,
     SettingsSection.codebuddyAccounts => Codicons.account,
     SettingsSection.usage => SvgIcons.usage,
@@ -329,6 +332,7 @@ class SettingsDialogState extends State<SettingsDialog> {
         ChannelSetup.channelBuild
             ? l10n.channelAccountTitle
             : l10n.settingsSectionModels,
+      SettingsSection.kernels => l10n.settingsSectionKernels,
       SettingsSection.antigravityAccounts =>
         isZh ? 'Antigravity 账号' : 'Antigravity Accounts',
       SettingsSection.codebuddyAccounts =>
@@ -366,6 +370,7 @@ class SettingsDialogState extends State<SettingsDialog> {
         SettingsSection.voice =>
           'voice speech microphone mic stt tts whisper audio dictation 语音 麦克风 语音输入 语音播报 朗读 听写 语速 音色',
         SettingsSection.customize => context.l10n.settingsCustomizeKeywords,
+        SettingsSection.kernels => context.l10n.settingsKernelsKeywords,
         SettingsSection.antigravityAccounts =>
           'google antigravity account oauth quota 配额 切号 账号管理',
         SettingsSection.codebuddyAccounts =>

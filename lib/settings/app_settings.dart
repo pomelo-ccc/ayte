@@ -38,6 +38,7 @@ import 'pages/computer_use_page.dart';
 import 'pages/customize_page.dart';
 import 'pages/data_dir_page.dart';
 import 'pages/general_page.dart';
+import 'pages/kernels_page.dart';
 import 'pages/keybindings_page.dart';
 import 'pages/mobile_page.dart';
 import 'pages/models_page.dart';
@@ -171,7 +172,6 @@ class AppSettings {
         return GeneralSettingsPage(
           settings: files?.settings,
           tips: tips,
-          claudeStatus: claudeStatus,
           bash: bash,
         );
       case SettingsSection.appearance:
@@ -187,6 +187,12 @@ class AppSettings {
         return ModelsSettingsPage(
           providers: ModelProviders.current,
           workspace: workspace,
+        );
+      case SettingsSection.kernels:
+        return KernelsSettingsPage(
+          settings: files?.settings,
+          workspace: workspace,
+          antigravityStatus: claudeStatus,
         );
       case SettingsSection.antigravityAccounts:
         return const AntigravityAccountsPage();

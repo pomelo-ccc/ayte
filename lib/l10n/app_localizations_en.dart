@@ -14368,4 +14368,146 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get chatRestoreFromArchive => 'Restore from archive';
+
+  @override
+  String get settingsSectionKernels => 'Kernels';
+
+  @override
+  String get settingsKernelsKeywords =>
+      'kernel kernels cli startup path location prewarm keep alive antigravity codebuddy claude codex agy 内核 启动 位置 路径 预热 启动参数';
+
+  @override
+  String get kernelsSettingsDescription =>
+      'Manage startup policy, executable locations, data directories, and live runtime state for Ayte\'s 4 built-in kernels.';
+
+  @override
+  String get kernelsStartupGroup => 'Startup & Runtime';
+
+  @override
+  String get kernelsBuiltInGroup => 'Built-in Kernels';
+
+  @override
+  String get kernelsDefaultKernel => 'Default New-Chat Kernel';
+
+  @override
+  String get kernelsDefaultKernelDescription =>
+      'Kernel used when starting a new conversation. “Remember Last Used” follows the kernel picked most recently.';
+
+  @override
+  String get kernelsDefaultLastUsed => 'Remember Last Used';
+
+  @override
+  String get kernelsCoreModeLabel => 'Core Runtime';
+
+  @override
+  String get kernelsPrewarmLabel => 'Probe & Pre-warm on Startup';
+
+  @override
+  String get kernelsPrewarmDescription =>
+      'Automatically inspect enabled CLIs, refresh model catalogs, and warm the active conversation\'s kernel when Ayte launches.';
+
+  @override
+  String get kernelsKeepAliveLabel => 'Keep Idle Processes Alive';
+
+  @override
+  String get kernelsKeepAliveDescription =>
+      'Keep started kernel subprocesses warm when switching to another conversation to avoid cold-start latency (uses extra memory).';
+
+  @override
+  String get kernelsActiveProcessesLabel => 'Active Kernel Processes';
+
+  @override
+  String kernelsActiveProcessesCount(int count) {
+    return '$count kernel process(es) currently running in background';
+  }
+
+  @override
+  String get kernelsActiveProcessesNone => 'All kernels are currently idle';
+
+  @override
+  String get kernelsStopAllButton => 'Stop All';
+
+  @override
+  String get kernelsEnabledLabel => 'Enable in New Chats';
+
+  @override
+  String get kernelsEnabledLastGuard =>
+      'At least one kernel must stay enabled.';
+
+  @override
+  String kernelsRunningBadge(int count) {
+    return '$count running';
+  }
+
+  @override
+  String get kernelsExecutableLabel => 'Executable Location';
+
+  @override
+  String kernelsExecutableDescription(String command) {
+    return 'Leave empty to auto-discover `$command` from PATH and standard install locations. Changes take effect on newly launched processes.';
+  }
+
+  @override
+  String get kernelsPathCustomActive => 'Custom path';
+
+  @override
+  String get kernelsPathAutoActive => 'Auto-detected';
+
+  @override
+  String kernelsMissingHint(String name, String hint) {
+    return '$name CLI not found ($hint)';
+  }
+
+  @override
+  String get kernelsBrowseButton => 'Browse…';
+
+  @override
+  String get kernelsRefreshButton => 'Re-detect';
+
+  @override
+  String get kernelsRevealButton => 'Reveal';
+
+  @override
+  String get kernelsResetAutoButton => 'Reset to Auto';
+
+  @override
+  String kernelsStopButton(int count) {
+    return 'Stop ($count)';
+  }
+
+  @override
+  String get kernelsInstallButton => 'Install CLI';
+
+  @override
+  String get kernelsInstallingButton => 'Installing…';
+
+  @override
+  String kernelsInstallDone(String name) {
+    return '$name CLI installed. Re-checking…';
+  }
+
+  @override
+  String get kernelsDataDirLabel => 'Config & Session Directory';
+
+  @override
+  String get kernelsDataDirMissing => 'Directory has not been created yet';
+
+  @override
+  String get kernelsOpenFolderButton => 'Open Folder';
+
+  @override
+  String get kernelsExtraArgsLabel => 'Extra Launch Arguments';
+
+  @override
+  String get kernelsExtraArgsDescription =>
+      'Additional CLI flags appended when starting this kernel subprocess (applied to newly launched sessions).';
+
+  @override
+  String get kernelsExtraArgsHint => 'e.g. --verbose';
+
+  @override
+  String get kernelsManageAccountsButton => 'Accounts…';
+
+  @override
+  String get composerManageKernels => 'Manage Kernels…';
 }

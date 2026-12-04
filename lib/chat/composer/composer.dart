@@ -3170,6 +3170,15 @@ class ChatComposerState extends State<ChatComposer>
                         selected: kernel.selected,
                         tapRegionGroupId: widget.tapRegionGroupId,
                         focusNode: _focusNode,
+                        footers: [
+                          if (SettingsOpener.maybeOf(this.context)
+                              case final open?)
+                            (
+                              label: l10n.composerManageKernels,
+                              icon: Icons.tune_rounded,
+                              onTap: () => open(SettingsSection.kernels),
+                            ),
+                        ],
                         onSelected: kernel.onSelected,
                       ),
                       const SizedBox(width: 2),

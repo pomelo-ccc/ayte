@@ -14,6 +14,7 @@ import '../../platform/data_dir.dart';
 import '../claude_code/claude_code_transport.dart';
 import '../claude_code/claude_environment.dart';
 import '../claude_code/claude_settings_file.dart';
+import '../kernel_settings.dart';
 import 'codebuddy_account_models.dart';
 import 'codebuddy_accounts.dart';
 import 'codebuddy_catalog.dart';
@@ -47,6 +48,8 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
        ),
        _paths = AgentPaths.from(cli.environment) {
     _live.add(this);
+    _registerRuntimeHandler();
+    KernelRuntime.instance.notifyChanged();
   }
 
   /// Creates a [CodeBuddyTransport] directly for unit tests with injectable
@@ -124,6 +127,17 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
 
   static final Set<CodeBuddyTransport> _live = {};
   static final Set<Future<void>> _pendingStops = {};
+  static bool _runtimeRegistered = false;
+
+  static void _registerRuntimeHandler() {
+    if (_runtimeRegistered) return;
+    _runtimeRegistered = true;
+    KernelRuntime.instance.register(
+      codebuddyBuiltinProviderId,
+      activeCount: () => _live.where((t) => t._process != null).length,
+      stopAll: stopAll,
+    );
+  }
 
   static void _trackStop(Future<void> future) {
     if (!_pendingStops.add(future)) return;
@@ -148,6 +162,7 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
       await Future.wait(pending);
     }
     await registry.flush();
+    KernelRuntime.instance.notifyChanged();
   }
 
   static Future<void> reapLeftovers() => registry.reaped;
@@ -485,16 +500,20 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
       ...cli.environment,
     });
 
-    final args = buildArguments(
-      launch: launch,
-      model: _model,
-      permissionMode: _permissionMode,
-      effort: _effort,
-      maxContextTokens: _maxContextTokens,
-      resumeSessionId: _sessionId,
-      settingsFilePath: settingsFile,
-      inlineSettings: settingsMap,
-    );
+    final extraCliArgs = KernelSettings.extraArgsFor(codebuddyBuiltinProviderId);
+    final args = [
+      ...buildArguments(
+        launch: launch,
+        model: _model,
+        permissionMode: _permissionMode,
+        effort: _effort,
+        maxContextTokens: _maxContextTokens,
+        resumeSessionId: _sessionId,
+        settingsFilePath: settingsFile,
+        inlineSettings: settingsMap,
+      ),
+      ...extraCliArgs,
+    ];
 
     if (_closed) {
       await cleanupAbortedSettings();
@@ -543,6 +562,7 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
       }
       _process = proc;
       _hasSentTurnOnProcess = false;
+      KernelRuntime.instance.notifyChanged();
       _suppressingResumeReplay = false;
       if (_accountSwitchEpoch == spawnEpoch &&
           _accounts.currentAccount?.id == spawnAccountId) {
@@ -1156,6 +1176,7 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
     unawaited(registry.remove(proc.pid));
     if ((_recycling && !_closed) || _process != proc) return;
     _process = null;
+    KernelRuntime.instance.notifyChanged();
     _cancelPendingModelFetches();
     _cancelPendingControlRequests();
     _internalControlIds.clear();
@@ -1861,6 +1882,7 @@ class CodeBuddyTransport implements ClaudeCodeTransport {
       }
     } finally {
       _live.remove(this);
+      KernelRuntime.instance.notifyChanged();
       if (!_messages.isClosed) {
         await _messages.close();
       }

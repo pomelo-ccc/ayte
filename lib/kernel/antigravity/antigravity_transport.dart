@@ -23,6 +23,7 @@ import '../claude_code/claude_sdk_tools.dart';
 import '../claude_code/sdk_mcp_http_bridge.dart';
 import '../commit_attribution.dart';
 import '../extension_switches.dart';
+import '../kernel_settings.dart';
 import '../kernel_types.dart'
     show
         ApprovalDecision,
@@ -88,6 +89,8 @@ class AntigravityTransport implements ClaudeCodeTransport {
        _switches = launch.switches,
        _paths = AgentPaths.from(environment) {
     _live.add(this);
+    _registerRuntimeHandler();
+    KernelRuntime.instance.notifyChanged();
     _initSessionState();
   }
 
@@ -134,6 +137,17 @@ class AntigravityTransport implements ClaudeCodeTransport {
   static final Set<AntigravityTransport> _live = {};
   static final Set<Future<void>> _pendingStops = {};
   static int _transportSeq = 0;
+  static bool _runtimeRegistered = false;
+
+  static void _registerRuntimeHandler() {
+    if (_runtimeRegistered) return;
+    _runtimeRegistered = true;
+    KernelRuntime.instance.register(
+      antigravityBuiltinProviderId,
+      activeCount: () => _live.where((t) => t._process != null).length,
+      stopAll: stopAll,
+    );
+  }
 
   static Future<void> stopAll() async {
     final live = [..._live];
@@ -148,8 +162,10 @@ class AntigravityTransport implements ClaudeCodeTransport {
       for (final stop in pendingStops)
         stop.timeout(const Duration(seconds: 5), onTimeout: () {}),
     ];
-    if (pending.isEmpty) return;
-    await Future.wait(pending);
+    if (pending.isNotEmpty) {
+      await Future.wait(pending);
+    }
+    KernelRuntime.instance.notifyChanged();
   }
 
   static Future<ClaudeCodeTransport> start(ClaudeLaunch launch) async {
@@ -1867,23 +1883,34 @@ class AntigravityTransport implements ClaudeCodeTransport {
     return env;
   }
 
-  List<String> _buildArguments() => buildCliArguments(
-    model: _model,
-    effort: _effort,
-    permissionMode: _permissionMode,
-    autoApproveInPlan: _autoModeDuringPlan,
-    maxContextTokens: _maxContextTokens,
-    conversationId: _agyConversationId,
-    directories: launch.directories,
-    readable: launch.readable,
-    sessionConfigDir: _sessionConfigDir?.path,
-    tempImageRootDir: _tempImageRootDir?.path,
-    extraSettings: buildSessionSettings(
-      launch,
-      switches: _switches,
+  List<String> _buildArguments() {
+    final args = buildCliArguments(
       model: _model,
-    ),
-  );
+      effort: _effort,
+      permissionMode: _permissionMode,
+      autoApproveInPlan: _autoModeDuringPlan,
+      maxContextTokens: _maxContextTokens,
+      conversationId: _agyConversationId,
+      directories: launch.directories,
+      readable: launch.readable,
+      sessionConfigDir: _sessionConfigDir?.path,
+      tempImageRootDir: _tempImageRootDir?.path,
+      extraSettings: buildSessionSettings(
+        launch,
+        switches: _switches,
+        model: _model,
+      ),
+    );
+    final extra = KernelSettings.extraArgsFor(antigravityBuiltinProviderId);
+    if (extra.isEmpty) return args;
+    final splitAt = args.lastIndexOf('-p=');
+    if (splitAt < 0) return [...args, ...extra];
+    return [
+      ...args.sublist(0, splitAt),
+      ...extra,
+      ...args.sublist(splitAt),
+    ];
+  }
 
   Future<T> _trackSpawn<T>(Future<T> future) {
     _inFlightSpawns.add(future);
@@ -2246,6 +2273,7 @@ class AntigravityTransport implements ClaudeCodeTransport {
     }
     _process = process;
     _completedToolSteps.clear();
+    KernelRuntime.instance.notifyChanged();
     _spawnedModel = _model;
     _spawnedModeFlag = _effectiveModeFlag;
     _spawnedEffort = _effort;
@@ -2271,6 +2299,7 @@ class AntigravityTransport implements ClaudeCodeTransport {
       process.exitCode.then((code) {
         if (identical(_process, process)) {
           _process = null;
+          KernelRuntime.instance.notifyChanged();
           unawaited(_stdoutSub?.cancel());
           unawaited(_stderrSub?.cancel());
           _stdoutSub = null;
@@ -2286,6 +2315,7 @@ class AntigravityTransport implements ClaudeCodeTransport {
   Future<void> _stopProcess({bool notifyActiveTurn = false}) {
     final proc = _process;
     _process = null;
+    if (proc != null) KernelRuntime.instance.notifyChanged();
     final outSub = _stdoutSub;
     final errSub = _stderrSub;
     _stdoutSub = null;

@@ -6,12 +6,15 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
 import '../kernel/antigravity/antigravity_cli.dart';
+import '../kernel/claude_code/claude_cli_transport.dart';
 import '../kernel/claude_code/claude_code_kernel.dart';
 import '../kernel/claude_code/claude_environment.dart';
 import '../kernel/claude_code/cli_locator.dart';
 import '../kernel/codebuddy/codebuddy_accounts.dart';
 import '../kernel/codebuddy/codebuddy_cli.dart';
 import '../kernel/codex/codex_models.dart';
+import '../kernel/codex/codex_process_transport.dart';
+import '../kernel/kernel_settings.dart';
 import '../network/network_proxy_io.dart';
 import '../platform/app_paths.dart';
 import '../settings/user_settings.dart';
@@ -476,6 +479,14 @@ class AcpAgentService extends ChangeNotifier {
     Map<String, String> env = baseEnv;
     bool throughShell = false;
 
+    final customPath = switch (canonicalId) {
+      'agy' => AntigravityPathSetting.current(),
+      'codebuddy' => CodeBuddyPathSetting.current(),
+      'claude' => ClaudeCodePathSetting.current(),
+      'codex' => CodexPathSetting.current(),
+      _ => null,
+    };
+
     try {
       switch (canonicalId) {
         case 'agy':
@@ -489,34 +500,51 @@ class AcpAgentService extends ChangeNotifier {
           env = cli.environment;
           throughShell = cli.throughShell;
         case 'claude':
-          final cli = await CliLocator.locate();
-          executable = cli.executable;
-          env = cli.environment;
-          throughShell = cli.throughShell;
+          if (customPath != null && customPath.isNotEmpty) {
+            final enriched = ClaudeCliTransport.enrichEnvironment(env);
+            executable = ClaudeCliTransport.locateExecutable(enriched);
+            env = enriched;
+            if (executable != null) {
+              throughShell = _isWindowsBatchFile(executable);
+            }
+          } else {
+            final cli = await CliLocator.locate();
+            executable = cli.executable;
+            env = cli.environment;
+            throughShell = cli.throughShell;
+          }
         case 'codex':
-          final enriched = _withPath(env, buildEnrichedPath(env));
-          executable = await resolveBinary('codex', environment: enriched);
+          final enriched = ProcessCodexTransport.enrichedPath(env);
+          executable = ProcessCodexTransport.locateCodex(enriched);
           env = enriched;
           if (executable != null) {
             throughShell = _isWindowsBatchFile(executable);
           }
       }
     } on Object {
-      // Fall back to generic cross-platform binary resolution below.
+      // Fall back to generic cross-platform binary resolution below unless
+      // a custom path was explicitly configured.
     }
 
     if (executable == null) {
-      final cmd = agent.command;
-      final enriched = _withPath(env, buildEnrichedPath(env));
-      executable = await resolveBinary(cmd, environment: enriched);
-      if (executable == null && canonicalId == 'codebuddy') {
-        executable =
-            await resolveBinary('cbc', environment: enriched) ??
-            await resolveBinary('codebuddy-code', environment: enriched);
-      }
-      env = enriched;
-      if (executable != null) {
+      if (customPath != null && customPath.isNotEmpty) {
+        final expanded = KernelCliProbe.expandHome(customPath, env);
+        if (!File(expanded).existsSync()) return null;
+        executable = expanded;
         throughShell = _isWindowsBatchFile(executable);
+      } else {
+        final cmd = agent.command;
+        final enriched = _withPath(env, buildEnrichedPath(env));
+        executable = await resolveBinary(cmd, environment: enriched);
+        if (executable == null && canonicalId == 'codebuddy') {
+          executable =
+              await resolveBinary('cbc', environment: enriched) ??
+              await resolveBinary('codebuddy-code', environment: enriched);
+        }
+        env = enriched;
+        if (executable != null) {
+          throughShell = _isWindowsBatchFile(executable);
+        }
       }
     }
 

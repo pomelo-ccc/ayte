@@ -1,6 +1,10 @@
 import 'dart:convert';
 
 import '../kernel/antigravity/antigravity_cli.dart';
+import '../kernel/claude_code/claude_cli_transport.dart'
+    show ClaudeCodePathSetting;
+import '../kernel/codebuddy/codebuddy_cli.dart' show CodeBuddyPathSetting;
+import '../kernel/codex/codex_process_transport.dart' show CodexPathSetting;
 import '../models/model_provider.dart';
 import '../models/model_providers.dart';
 import 'jsonc.dart';
@@ -20,7 +24,12 @@ abstract final class SettingsTransfer {
   static const fileName = 'ayte-settings.json';
 
   /// Settings of this computer's alone: not carried.
-  static const machineKeys = {AntigravityPathSetting.settingKey};
+  static const machineKeys = {
+    AntigravityPathSetting.settingKey,
+    CodeBuddyPathSetting.settingKey,
+    ClaudeCodePathSetting.settingKey,
+    CodexPathSetting.settingKey,
+  };
 
   /// The file's text: [settings]' values, [keybindings]' entries and, with
   /// [keys], each upstream's key that [providers] has.

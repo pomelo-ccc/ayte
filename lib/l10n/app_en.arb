@@ -10376,5 +10376,91 @@
     }
   },
   "chatArchivedBanner": "This conversation is archived.",
-  "chatRestoreFromArchive": "Restore from archive"
+  "chatRestoreFromArchive": "Restore from archive",
+  "settingsSectionKernels": "Kernels",
+  "settingsKernelsKeywords": "kernel kernels cli startup path location prewarm keep alive antigravity codebuddy claude codex agy 内核 启动 位置 路径 预热 启动参数",
+  "kernelsSettingsDescription": "Manage startup policy, executable locations, data directories, and live runtime state for Ayte's 4 built-in kernels.",
+  "kernelsStartupGroup": "Startup & Runtime",
+  "kernelsBuiltInGroup": "Built-in Kernels",
+  "kernelsDefaultKernel": "Default New-Chat Kernel",
+  "kernelsDefaultKernelDescription": "Kernel used when starting a new conversation. “Remember Last Used” follows the kernel picked most recently.",
+  "kernelsDefaultLastUsed": "Remember Last Used",
+  "kernelsCoreModeLabel": "Core Runtime",
+  "kernelsPrewarmLabel": "Probe & Pre-warm on Startup",
+  "kernelsPrewarmDescription": "Automatically inspect enabled CLIs, refresh model catalogs, and warm the active conversation's kernel when Ayte launches.",
+  "kernelsKeepAliveLabel": "Keep Idle Processes Alive",
+  "kernelsKeepAliveDescription": "Keep started kernel subprocesses warm when switching to another conversation to avoid cold-start latency (uses extra memory).",
+  "kernelsActiveProcessesLabel": "Active Kernel Processes",
+  "kernelsActiveProcessesCount": "{count} kernel process(es) currently running in background",
+  "@kernelsActiveProcessesCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "kernelsActiveProcessesNone": "All kernels are currently idle",
+  "kernelsStopAllButton": "Stop All",
+  "kernelsEnabledLabel": "Enable in New Chats",
+  "kernelsEnabledLastGuard": "At least one kernel must stay enabled.",
+  "kernelsRunningBadge": "{count} running",
+  "@kernelsRunningBadge": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "kernelsExecutableLabel": "Executable Location",
+  "kernelsExecutableDescription": "Leave empty to auto-discover `{command}` from PATH and standard install locations. Changes take effect on newly launched processes.",
+  "@kernelsExecutableDescription": {
+    "placeholders": {
+      "command": {
+        "type": "String"
+      }
+    }
+  },
+  "kernelsPathCustomActive": "Custom path",
+  "kernelsPathAutoActive": "Auto-detected",
+  "kernelsMissingHint": "{name} CLI not found ({hint})",
+  "@kernelsMissingHint": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      },
+      "hint": {
+        "type": "String"
+      }
+    }
+  },
+  "kernelsBrowseButton": "Browse…",
+  "kernelsRefreshButton": "Re-detect",
+  "kernelsRevealButton": "Reveal",
+  "kernelsResetAutoButton": "Reset to Auto",
+  "kernelsStopButton": "Stop ({count})",
+  "@kernelsStopButton": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "kernelsInstallButton": "Install CLI",
+  "kernelsInstallingButton": "Installing…",
+  "kernelsInstallDone": "{name} CLI installed. Re-checking…",
+  "@kernelsInstallDone": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "kernelsDataDirLabel": "Config & Session Directory",
+  "kernelsDataDirMissing": "Directory has not been created yet",
+  "kernelsOpenFolderButton": "Open Folder",
+  "kernelsExtraArgsLabel": "Extra Launch Arguments",
+  "kernelsExtraArgsDescription": "Additional CLI flags appended when starting this kernel subprocess (applied to newly launched sessions).",
+  "kernelsExtraArgsHint": "e.g. --verbose",
+  "kernelsManageAccountsButton": "Accounts…",
+  "composerManageKernels": "Manage Kernels…"
 }
