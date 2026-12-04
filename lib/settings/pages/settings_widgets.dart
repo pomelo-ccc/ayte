@@ -43,11 +43,19 @@ abstract final class SettingsColors {
       themeColors.highContrast ? themeColors['input.border'] : _at(0.08);
 
   /// A card, over the page.
-  static Color get card => Color.alphaBlend(_at(0.04), AppColors.code);
+  static Color get card => Color.alphaBlend(
+    _at(themeColors.dark ? 0.045 : 0.035),
+    AppColors.code,
+  );
+
+  /// Crisp hairline outline around a settings card.
+  static Color get cardBorder =>
+      themeColors.highContrast ? themeColors['input.border'] : _at(0.08);
 
   /// Between a card's rows.
-  static Color get divider =>
-      themeColors.highContrast ? themeColors['input.border'] : _at(0.04);
+  static Color get divider => themeColors.highContrast
+      ? themeColors['input.border']
+      : _at(themeColors.dark ? 0.065 : 0.055);
 }
 
 /// The settings pages' text: one size and weight for each part.
@@ -65,7 +73,8 @@ abstract final class SettingsText {
   static TextStyle get heading => TextStyle(
     color: SettingsColors.textSecondary,
     fontSize: 12.5,
-    fontWeight: FontWeight.w500,
+    fontWeight: FontWeight.w600,
+    letterSpacing: 0.15,
   );
 
   /// Under a group's heading.
@@ -253,7 +262,7 @@ class SettingsGroup extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(8, 0, 4, 8),
+          padding: const EdgeInsets.fromLTRB(6, 0, 4, 8),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -274,7 +283,7 @@ class SettingsGroup extends StatelessWidget {
 /// Settings under a heading that folds: the heading a chevron before it,
 /// the card shown only while open; [summary] beside the heading while it
 /// is folded, for what is chosen to show without opening it.
-class SettingsFolding extends StatelessWidget {
+class SettingsFolding extends StatefulWidget {
   const SettingsFolding({
     super.key,
     required this.title,
@@ -293,32 +302,48 @@ class SettingsFolding extends StatelessWidget {
   final List<Widget> children;
 
   @override
+  State<SettingsFolding> createState() => _SettingsFoldingState();
+}
+
+class _SettingsFoldingState extends State<SettingsFolding> {
+  bool _hover = false;
+
+  @override
   Widget build(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
       Semantics(
         button: true,
-        expanded: open,
+        expanded: widget.open,
         child: MouseRegion(
           cursor: SystemMouseCursors.click,
+          onEnter: (_) => setState(() => _hover = true),
+          onExit: (_) => setState(() => _hover = false),
           child: GestureDetector(
             behavior: HitTestBehavior.opaque,
-            onTap: onToggle,
-            child: Padding(
-              padding: const EdgeInsets.only(left: 8, top: 8, bottom: 8),
+            onTap: widget.onToggle,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+              decoration: BoxDecoration(
+                color: _hover ? SettingsColors.hover : Colors.transparent,
+                borderRadius: BorderRadius.circular(8),
+              ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Row(
                     children: [
                       Icon(
-                        open ? Codicons.chevronDown : Codicons.chevronRight,
+                        widget.open
+                            ? Codicons.chevronDown
+                            : Codicons.chevronRight,
                         size: 13,
                         color: SettingsColors.textSecondary,
                       ),
-                      const SizedBox(width: 4),
-                      Text(title, style: SettingsText.heading),
-                      if (summary case final summary? when !open) ...[
+                      const SizedBox(width: 6),
+                      Text(widget.title, style: SettingsText.heading),
+                      if (widget.summary case final summary?
+                          when !widget.open) ...[
                         const SizedBox(width: 8),
                         Flexible(
                           child: Text(
@@ -331,10 +356,11 @@ class SettingsFolding extends StatelessWidget {
                       ],
                     ],
                   ),
-                  if (description case final description? when open) ...[
+                  if (widget.description case final description?
+                      when widget.open) ...[
                     const SizedBox(height: 2),
                     Padding(
-                      padding: const EdgeInsets.only(left: 17),
+                      padding: const EdgeInsets.only(left: 19),
                       child: Text(
                         description,
                         style: SettingsText.headingDescription,
@@ -347,7 +373,10 @@ class SettingsFolding extends StatelessWidget {
           ),
         ),
       ),
-      if (open) SettingsCard(children: children),
+      if (widget.open) ...[
+        const SizedBox(height: 4),
+        SettingsCard(children: widget.children),
+      ],
     ],
   );
 }
@@ -366,11 +395,11 @@ class SettingsCard extends StatelessWidget {
   Widget build(BuildContext context) => Container(
     decoration: BoxDecoration(
       color: background,
-      borderRadius: BorderRadius.circular(12),
-      border: switch (themeColors.get('contrastBorder')) {
-        final border? => Border.all(color: border),
-        null => null,
-      },
+      borderRadius: BorderRadius.circular(11),
+      border: Border.all(
+        color: SettingsColors.cardBorder,
+        width: themeColors.highContrast ? 1 : 0.75,
+      ),
     ),
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -379,7 +408,7 @@ class SettingsCard extends StatelessWidget {
           if (i > 0)
             Container(
               height: 1,
-              margin: const EdgeInsets.symmetric(horizontal: 12),
+              margin: const EdgeInsets.symmetric(horizontal: 14),
               color: SettingsColors.divider,
             ),
           child,

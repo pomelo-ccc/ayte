@@ -347,12 +347,51 @@ void main() {
     expect(find.text('General'), findsNothing);
     expect(find.text('Kernels'), findsWidgets);
 
+    // Clear search and fold "Models & Accounts" nav group -> displays item count badge.
+    await tester.enterText(find.byType(TextField).first, '');
+    await tester.pump();
+    await tester.tap(find.text('Models & Accounts'));
+    await tester.pumpAndSettle();
+    expect(find.text('5'), findsOneWidget);
+    await tester.tap(find.text('Models & Accounts'));
+    await tester.pumpAndSettle();
+
+    final pageScrollable = find
+        .descendant(
+          of: find.byType(KernelsSettingsPage),
+          matching: find.byType(Scrollable),
+        )
+        .first;
+
+    // Folding a kernel card hides its detail rows and tapping again expands it.
+    expect(find.text('4/4'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('Antigravity'),
+      200,
+      scrollable: pageScrollable,
+    );
+    await tester.pumpAndSettle();
+    final agyFieldBefore = find.bySemanticsLabel('Antigravity Executable Location');
+    expect(agyFieldBefore, findsOneWidget);
+    await tester.tap(find.text('Antigravity'));
+    await tester.pumpAndSettle();
+    expect(agyFieldBefore, findsNothing);
+    await tester.tap(find.text('Antigravity'));
+    await tester.pumpAndSettle();
+    expect(agyFieldBefore, findsOneWidget);
+
     // Accounts button jumps to Antigravity Accounts section.
     await tester.tap(find.text('Accounts…').first);
     await tester.pumpAndSettle();
     expect(openedSections, [SettingsSection.antigravityAccounts]);
 
     // Stop All stops active processes and updates UI.
+    await tester.scrollUntilVisible(
+      find.text('Stop All'),
+      -200,
+      scrollable: pageScrollable,
+    );
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Stop All'));
     await tester.pumpAndSettle();
     expect(agyCount, 0);

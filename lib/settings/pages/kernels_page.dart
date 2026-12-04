@@ -150,7 +150,14 @@ class _KernelsSettingsPageState extends State<KernelsSettingsPage> {
   final Map<String, String?> _feedback = {};
   final Map<String, bool> _feedbackError = {};
   final Map<String, String?> _lastConfiguredPath = {};
+  final Set<String> _collapsedKernels = {};
   bool _stoppingAll = false;
+
+  void _toggleKernelCard(String kernelId) => setState(() {
+    if (!_collapsedKernels.remove(kernelId)) {
+      _collapsedKernels.add(kernelId);
+    }
+  });
 
   @override
   void initState() {
@@ -545,10 +552,38 @@ class _KernelsSettingsPageState extends State<KernelsSettingsPage> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   Padding(
-                    padding: const EdgeInsets.fromLTRB(8, 0, 4, 8),
-                    child: Text(
-                      l10n.kernelsBuiltInGroup,
-                      style: SettingsText.heading,
+                    padding: const EdgeInsets.fromLTRB(6, 0, 4, 8),
+                    child: Row(
+                      children: [
+                        Text(
+                          l10n.kernelsBuiltInGroup,
+                          style: SettingsText.heading,
+                        ),
+                        const SizedBox(width: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 1.5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: SettingsColors.hover,
+                            borderRadius: BorderRadius.circular(6),
+                            border: Border.all(
+                              color: SettingsColors.stroke,
+                              width: 0.75,
+                            ),
+                          ),
+                          child: Text(
+                            '${enabledSpecs.length}/${_kernelSpecs.length}',
+                            style: SettingsText.headingDescription.copyWith(
+                              fontSize: 10.5,
+                              fontFeatures: const [
+                                FontFeature.tabularFigures(),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                   ),
                   for (final (index, spec) in _kernelSpecs.indexed) ...[
@@ -559,6 +594,7 @@ class _KernelsSettingsPageState extends State<KernelsSettingsPage> {
                       enabled: _isEnabled(spec.id),
                       canDisable:
                           enabledSpecs.length > 1 || !_isEnabled(spec.id),
+                      collapsed: _collapsedKernels.contains(spec.id),
                     ),
                   ],
                 ],
@@ -575,6 +611,7 @@ class _KernelsSettingsPageState extends State<KernelsSettingsPage> {
     _KernelSpec spec, {
     required bool enabled,
     required bool canDisable,
+    required bool collapsed,
   }) {
     final l10n = context.l10n;
     final configuredPath = _configuredPath(spec);
@@ -616,19 +653,30 @@ class _KernelsSettingsPageState extends State<KernelsSettingsPage> {
                     LocalClaudeFound(:final version?) => version,
                     _ => null,
                   };
+            final statusColor = !enabled
+                ? null
+                : switch (status) {
+                    LocalClaudeFound() => AppColors.added,
+                    LocalClaudeMissing() => AppColors.caution,
+                    LocalClaudeFailed() => themeColors['errorForeground'],
+                    null => null,
+                  };
             return _KernelHeaderRow(
               spec: spec,
               dotColor: dotColor,
               versionBadge: statusBadge,
+              versionColor: statusColor,
               activeCount: activeCount,
               enabled: enabled,
               canDisable: canDisable,
+              collapsed: collapsed,
+              onToggleCollapse: () => _toggleKernelCard(spec.id),
               onEnabled: (v) => unawaited(_setKernelEnabled(spec, v)),
               onManageAccounts: openAccounts,
             );
           },
         ),
-        if (!kIsWeb)
+        if (!collapsed && !kIsWeb)
           SettingsRow(
             label: l10n.kernelsExecutableLabel,
             description: l10n.kernelsExecutableDescription(spec.commandHint),
@@ -675,14 +723,7 @@ class _KernelsSettingsPageState extends State<KernelsSettingsPage> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       if (text.isNotEmpty)
-                        SelectableText(
-                          text,
-                          style: isError
-                              ? SettingsText.path.copyWith(
-                                  color: themeColors['errorForeground'],
-                                )
-                              : SettingsText.path,
-                        ),
+                        _KernelPathStrip(text: text, isError: isError),
                       if (feedback != null && feedback.isNotEmpty) ...[
                         const SizedBox(height: 6),
                         SelectableText(
@@ -758,7 +799,7 @@ class _KernelsSettingsPageState extends State<KernelsSettingsPage> {
               ),
             ],
           ),
-        if (!kIsWeb)
+        if (!collapsed && !kIsWeb)
           FutureBuilder<String?>(
             future: _dataDirFutures[spec.id],
             builder: (context, snapshot) {
@@ -768,7 +809,7 @@ class _KernelsSettingsPageState extends State<KernelsSettingsPage> {
                 label: l10n.kernelsDataDirLabel,
                 below: [
                   if (dirPath != null && dirPath.isNotEmpty)
-                    SelectableText(dirPath, style: SettingsText.path),
+                    _KernelPathStrip(text: dirPath),
                   if (dirPath != null && !exists)
                     Text(
                       l10n.kernelsDataDirMissing,
@@ -788,17 +829,18 @@ class _KernelsSettingsPageState extends State<KernelsSettingsPage> {
               );
             },
           ),
-        SettingsRow(
-          label: l10n.kernelsExtraArgsLabel,
-          description: l10n.kernelsExtraArgsDescription,
-          trailing: SettingsTextField(
-            value: _extraArgs(spec.id),
-            hint: l10n.kernelsExtraArgsHint,
-            semanticLabel: '${spec.label} ${l10n.kernelsExtraArgsLabel}',
-            width: 240,
-            onSubmitted: (value) => unawaited(_setExtraArgs(spec, value)),
+        if (!collapsed)
+          SettingsRow(
+            label: l10n.kernelsExtraArgsLabel,
+            description: l10n.kernelsExtraArgsDescription,
+            trailing: SettingsTextField(
+              value: _extraArgs(spec.id),
+              hint: l10n.kernelsExtraArgsHint,
+              semanticLabel: '${spec.label} ${l10n.kernelsExtraArgsLabel}',
+              width: 240,
+              onSubmitted: (value) => unawaited(_setExtraArgs(spec, value)),
+            ),
           ),
-        ),
       ],
     );
   }
@@ -809,9 +851,12 @@ class _KernelHeaderRow extends StatelessWidget {
     required this.spec,
     required this.dotColor,
     required this.versionBadge,
+    required this.versionColor,
     required this.activeCount,
     required this.enabled,
     required this.canDisable,
+    required this.collapsed,
+    required this.onToggleCollapse,
     required this.onEnabled,
     this.onManageAccounts,
   });
@@ -819,34 +864,45 @@ class _KernelHeaderRow extends StatelessWidget {
   final _KernelSpec spec;
   final Color dotColor;
   final String? versionBadge;
+  final Color? versionColor;
   final int activeCount;
   final bool enabled;
   final bool canDisable;
+  final bool collapsed;
+  final VoidCallback onToggleCollapse;
   final ValueChanged<bool> onEnabled;
   final VoidCallback? onManageAccounts;
 
-  Widget _buildIcon() => switch (spec.id) {
+  Color _accentForKernel() => switch (spec.id) {
+    antigravityBuiltinProviderId => const Color(0xFF6E8EF5),
+    codebuddyBuiltinProviderId => const Color(0xFF0EA5E9),
+    claudeCodeKernelId => const Color(0xFFD98B5F),
+    codexKernelId => const Color(0xFF56B87B),
+    _ => SettingsColors.textSecondary,
+  };
+
+  Widget _buildIcon(Color tint) => switch (spec.id) {
     antigravityBuiltinProviderId => BrandLogo(
       'google',
-      size: 16,
-      color: SettingsColors.textPrimary,
+      size: 15,
+      color: tint,
     ),
     claudeCodeKernelId => BrandLogo(
       'claude',
-      size: 16,
-      color: SettingsColors.textPrimary,
+      size: 15,
+      color: tint,
     ),
     codexKernelId => BrandLogo(
       'openai',
-      size: 16,
-      color: SettingsColors.textPrimary,
+      size: 15,
+      color: tint,
     ),
-    codebuddyBuiltinProviderId => const Icon(
+    codebuddyBuiltinProviderId => Icon(
       Icons.auto_awesome_rounded,
-      size: 16,
-      color: Color(0xFF0EA5E9),
+      size: 15,
+      color: tint,
     ),
-    _ => const Icon(Codicons.chip, size: 16),
+    _ => Icon(Codicons.chip, size: 15, color: tint),
   };
 
   @override
@@ -855,6 +911,7 @@ class _KernelHeaderRow extends StatelessWidget {
     final descriptor = KernelRegistry.all
         .where((k) => k.id == spec.id)
         .firstOrNull;
+    final tint = _accentForKernel();
     final switchControl = SettingsSwitch(
       value: enabled,
       enabled: canDisable,
@@ -862,48 +919,100 @@ class _KernelHeaderRow extends StatelessWidget {
       onChanged: onEnabled,
     );
 
+    final collapsibleLead = Expanded(
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: onToggleCollapse,
+          child: Row(
+            children: [
+              Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  Container(
+                    width: 28,
+                    height: 28,
+                    decoration: BoxDecoration(
+                      color: tint.withValues(alpha: enabled ? 0.12 : 0.05),
+                      borderRadius: BorderRadius.circular(7),
+                      border: Border.all(
+                        color: tint.withValues(alpha: enabled ? 0.28 : 0.12),
+                        width: 0.75,
+                      ),
+                    ),
+                    child: Center(
+                      child: _buildIcon(
+                        enabled ? tint : SettingsColors.textQuaternary,
+                      ),
+                    ),
+                  ),
+                  Positioned(
+                    right: -2,
+                    bottom: -2,
+                    child: Container(
+                      width: 8,
+                      height: 8,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: dotColor,
+                        border: Border.all(
+                          color: SettingsColors.card,
+                          width: 1.5,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(width: 11),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Text(
+                          spec.label,
+                          style: SettingsText.label.copyWith(
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        _KernelTag(spec.commandHint),
+                        if (versionBadge case final version?)
+                          _KernelTag(version, color: versionColor),
+                        if (activeCount > 0)
+                          _KernelTag(
+                            l10n.kernelsRunningBadge(activeCount),
+                            color: AppColors.added,
+                          ),
+                      ],
+                    ),
+                    if (descriptor != null &&
+                        descriptor.description.isNotEmpty) ...[
+                      const SizedBox(height: 1),
+                      Text(
+                        descriptor.description,
+                        style: SettingsText.description,
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
       child: Row(
         children: [
-          Container(
-            width: 8,
-            height: 8,
-            decoration: BoxDecoration(shape: BoxShape.circle, color: dotColor),
-          ),
-          const SizedBox(width: 10),
-          _buildIcon(),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 4,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    Text(spec.label, style: SettingsText.label),
-                    _KernelTag(spec.commandHint),
-                    if (versionBadge case final version?)
-                      _KernelTag(version),
-                    if (activeCount > 0)
-                      _KernelTag(
-                        l10n.kernelsRunningBadge(activeCount),
-                        accent: true,
-                      ),
-                  ],
-                ),
-                if (descriptor != null && descriptor.description.isNotEmpty) ...[
-                  const SizedBox(height: 1),
-                  Text(
-                    descriptor.description,
-                    style: SettingsText.description,
-                  ),
-                ],
-              ],
-            ),
-          ),
+          collapsibleLead,
           if (onManageAccounts case final openAccounts?) ...[
             const SizedBox(width: 8),
             IdeButton(
@@ -913,7 +1022,7 @@ class _KernelHeaderRow extends StatelessWidget {
               onPressed: openAccounts,
             ),
           ],
-          const SizedBox(width: 12),
+          const SizedBox(width: 10),
           if (!canDisable)
             IdeHover(
               message: l10n.kernelsEnabledLastGuard,
@@ -921,40 +1030,91 @@ class _KernelHeaderRow extends StatelessWidget {
             )
           else
             switchControl,
+          const SizedBox(width: 8),
+          MouseRegion(
+            cursor: SystemMouseCursors.click,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: onToggleCollapse,
+              child: Padding(
+                padding: const EdgeInsets.all(2),
+                child: Icon(
+                  collapsed ? Codicons.chevronRight : Codicons.chevronDown,
+                  size: 13,
+                  color: SettingsColors.iconTertiary,
+                ),
+              ),
+            ),
+          ),
         ],
       ),
     );
   }
 }
 
-class _KernelTag extends StatelessWidget {
-  const _KernelTag(this.text, {this.accent = false});
+class _KernelPathStrip extends StatelessWidget {
+  const _KernelPathStrip({required this.text, this.isError = false});
 
   final String text;
-  final bool accent;
+  final bool isError;
 
   @override
   Widget build(BuildContext context) {
-    final fg = accent ? AppColors.added : SettingsColors.textSecondary;
-    final bg = accent
-        ? AppColors.added.withValues(alpha: 0.14)
+    final errColor = themeColors['errorForeground'];
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+      decoration: BoxDecoration(
+        color: isError
+            ? errColor.withValues(alpha: 0.08)
+            : SettingsColors.hover,
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(
+          color: isError
+              ? errColor.withValues(alpha: 0.35)
+              : SettingsColors.stroke,
+          width: 0.75,
+        ),
+      ),
+      child: SelectableText(
+        text,
+        style: isError
+            ? SettingsText.path.copyWith(color: errColor)
+            : SettingsText.path,
+      ),
+    );
+  }
+}
+
+class _KernelTag extends StatelessWidget {
+  const _KernelTag(this.text, {this.color});
+
+  final String text;
+  final Color? color;
+
+  @override
+  Widget build(BuildContext context) {
+    final accent = color;
+    final fg = accent ?? SettingsColors.textSecondary;
+    final bg = accent != null
+        ? accent.withValues(alpha: 0.13)
         : SettingsColors.hover;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
       decoration: BoxDecoration(
         color: bg,
-        borderRadius: BorderRadius.circular(4),
+        borderRadius: BorderRadius.circular(5),
         border: Border.all(
-          color: accent
-              ? AppColors.added.withValues(alpha: 0.35)
+          color: accent != null
+              ? accent.withValues(alpha: 0.32)
               : SettingsColors.stroke,
+          width: 0.75,
         ),
       ),
       child: Text(
         text,
         style: TextStyle(
           color: fg,
-          fontSize: 11,
+          fontSize: 10.5,
           height: 1.25,
           fontFamily: AppFonts.mono,
           fontFamilyFallback: AppFonts.monoFallbacks,

@@ -856,25 +856,49 @@ class SettingsDialogState extends State<SettingsDialog> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   for (final (index, group) in groups.indexed) ...[
+                    if (index > 0) const SizedBox(height: 10),
                     _NavGroupHeader(
                       label: categoryLabel(context, group.category),
-                      first: index == 0,
+                      count: group.sections.length,
+                      hasSelected: group.sections.contains(_section),
                       collapsed:
                           !searching && _keptCollapsed.contains(group.category),
                       collapsible: !searching,
                       onToggle: () => _toggleCategory(group.category),
                     ),
                     if (searching || !_keptCollapsed.contains(group.category))
-                      for (final section in group.sections)
-                        _NavItem(
-                          icon: icon(section),
-                          label: label(context, section),
-                          selected: section == _section,
-                          onTap: () {
-                            show(section);
-                            _closeDrawer();
-                          },
+                      Container(
+                        margin: const EdgeInsets.only(top: 3),
+                        padding: const EdgeInsets.all(3),
+                        decoration: BoxDecoration(
+                          color: (themeColors.dark ? Colors.white : Colors.black)
+                              .withValues(alpha: themeColors.dark ? 0.025 : 0.02),
+                          borderRadius: BorderRadius.circular(9),
+                          border: Border.all(
+                            color: SettingsColors.stroke.withValues(alpha: 0.7),
+                            width: 0.75,
+                          ),
                         ),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            for (final (itemIndex, section)
+                                in group.sections.indexed) ...[
+                              if (itemIndex > 0) const SizedBox(height: 1),
+                              _NavItem(
+                                icon: icon(section),
+                                label: label(context, section),
+                                selected: section == _section,
+                                onTap: () {
+                                  show(section);
+                                  _closeDrawer();
+                                },
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
                   ],
                 ],
               ),
@@ -889,14 +913,16 @@ class SettingsDialogState extends State<SettingsDialog> {
 class _NavGroupHeader extends StatefulWidget {
   const _NavGroupHeader({
     required this.label,
-    required this.first,
+    required this.count,
+    required this.hasSelected,
     required this.collapsed,
     required this.collapsible,
     required this.onToggle,
   });
 
   final String label;
-  final bool first;
+  final int count;
+  final bool hasSelected;
   final bool collapsed;
   final bool collapsible;
   final VoidCallback onToggle;
@@ -910,62 +936,89 @@ class _NavGroupHeaderState extends State<_NavGroupHeader> {
 
   @override
   Widget build(BuildContext context) {
-    final showChevron = widget.collapsible && (widget.collapsed || _hover);
-    final labelRow = Padding(
-      padding: EdgeInsets.fromLTRB(10, widget.first ? 2 : 5, 8, 3),
+    final active = _hover && widget.collapsible;
+    final header = Container(
+      height: 24,
+      padding: const EdgeInsets.symmetric(horizontal: 8),
+      decoration: BoxDecoration(
+        color: active ? SettingsColors.hover : Colors.transparent,
+        borderRadius: BorderRadius.circular(6),
+      ),
       child: Row(
         children: [
+          if (widget.collapsible) ...[
+            Icon(
+              widget.collapsed ? Codicons.chevronRight : Codicons.chevronDown,
+              size: 11,
+              color: active || widget.collapsed
+                  ? SettingsColors.textSecondary
+                  : SettingsColors.iconTertiary.withValues(alpha: 0.75),
+            ),
+            const SizedBox(width: 5),
+          ],
           Expanded(
             child: Text(
               widget.label,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                color: _hover && widget.collapsible
-                    ? SettingsColors.textSecondary
+                color: active
+                    ? SettingsColors.textPrimary
                     : SettingsColors.textTertiary,
-                fontSize: 11,
+                fontSize: 11.5,
                 fontWeight: FontWeight.w600,
-                letterSpacing: 0.3,
+                letterSpacing: 0.25,
                 height: 1.2,
               ),
             ),
           ),
-          AnimatedOpacity(
-            opacity: showChevron ? 1 : 0,
-            duration: const Duration(milliseconds: 120),
-            child: Icon(
-              widget.collapsed ? Codicons.chevronRight : Codicons.chevronDown,
-              size: 12,
-              color: SettingsColors.iconTertiary,
+          if (widget.collapsed) ...[
+            if (widget.hasSelected) ...[
+              Container(
+                width: 5,
+                height: 5,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: AppColors.claude.withValues(alpha: 0.9),
+                ),
+              ),
+              const SizedBox(width: 5),
+            ],
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 5.5, vertical: 1),
+              decoration: BoxDecoration(
+                color: SettingsColors.hover,
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(
+                  color: SettingsColors.stroke.withValues(alpha: 0.7),
+                  width: 0.75,
+                ),
+              ),
+              child: Text(
+                '${widget.count}',
+                style: TextStyle(
+                  color: SettingsColors.textTertiary,
+                  fontSize: 10,
+                  fontWeight: FontWeight.w500,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              ),
             ),
-          ),
+          ],
         ],
       ),
     );
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        if (!widget.first)
-          Container(
-            height: 1,
-            margin: const EdgeInsets.fromLTRB(10, 6, 10, 1),
-            color: SettingsColors.stroke,
-          ),
-        MouseRegion(
-          cursor: widget.collapsible
-              ? SystemMouseCursors.click
-              : SystemMouseCursors.basic,
-          onEnter: (_) => setState(() => _hover = true),
-          onExit: (_) => setState(() => _hover = false),
-          child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: widget.collapsible ? widget.onToggle : null,
-            child: labelRow,
-          ),
-        ),
-      ],
+    return MouseRegion(
+      cursor: widget.collapsible
+          ? SystemMouseCursors.click
+          : SystemMouseCursors.basic,
+      onEnter: (_) => setState(() => _hover = true),
+      onExit: (_) => setState(() => _hover = false),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: widget.collapsible ? widget.onToggle : null,
+        child: header,
+      ),
     );
   }
 }
@@ -993,6 +1046,10 @@ class _NavItemState extends State<_NavItem> {
   @override
   Widget build(BuildContext context) {
     final selected = widget.selected;
+    final dark = themeColors.dark;
+    final activeBg = (dark ? Colors.white : Colors.black).withValues(
+      alpha: dark ? 0.08 : 0.055,
+    );
     return Semantics(
       button: true,
       selected: selected,
@@ -1006,21 +1063,30 @@ class _NavItemState extends State<_NavItem> {
           child: Stack(
             children: [
               Container(
-                height: 30,
-                margin: const EdgeInsets.only(bottom: 1),
-                padding: const EdgeInsets.symmetric(horizontal: 10),
+                height: 28,
+                padding: const EdgeInsets.symmetric(horizontal: 8),
                 decoration: BoxDecoration(
-                  color: selected || _hover ? SettingsColors.hover : null,
-                  borderRadius: BorderRadius.circular(Islands.rowRadius),
+                  color: selected
+                      ? activeBg
+                      : (_hover ? SettingsColors.hover : null),
+                  borderRadius: BorderRadius.circular(6),
+                  border: selected
+                      ? Border.all(
+                          color: SettingsColors.stroke.withValues(alpha: 0.65),
+                          width: 0.75,
+                        )
+                      : null,
                 ),
                 child: Row(
                   children: [
                     AppIcon(
                       widget.icon,
-                      size: 15,
+                      size: 14.5,
                       color: selected
-                          ? SettingsColors.textPrimary
-                          : SettingsColors.iconTertiary,
+                          ? AppColors.claude.withValues(alpha: 0.95)
+                          : (_hover
+                                ? SettingsColors.textSecondary
+                                : SettingsColors.iconTertiary),
                     ),
                     const SizedBox(width: 8),
                     Expanded(
@@ -1031,8 +1097,10 @@ class _NavItemState extends State<_NavItem> {
                         style: TextStyle(
                           color: selected
                               ? SettingsColors.textPrimary
-                              : SettingsColors.textSecondary,
-                          fontSize: 13,
+                              : (_hover
+                                    ? SettingsColors.textPrimary
+                                    : SettingsColors.textSecondary),
+                          fontSize: 12.8,
                           fontWeight: selected
                               ? FontWeight.w600
                               : FontWeight.normal,
@@ -1046,11 +1114,11 @@ class _NavItemState extends State<_NavItem> {
                 Positioned(
                   left: 2.5,
                   top: 6,
-                  bottom: 7,
+                  bottom: 6,
                   width: 2.5,
                   child: DecoratedBox(
                     decoration: BoxDecoration(
-                      color: AppColors.claude.withValues(alpha: 0.85),
+                      color: AppColors.claude.withValues(alpha: 0.9),
                       borderRadius: BorderRadius.circular(1.5),
                     ),
                   ),
