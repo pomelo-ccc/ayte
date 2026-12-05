@@ -1279,6 +1279,47 @@ void main() {
         'native-cli-1',
         '<USER_REQUEST>\nHelp me install atoll\n</USER_REQUEST>',
       );
+      // 6. Ephemeral title-generator / helper calls via agy --print -> skip
+      writeBrain(
+        'ephemeral-title-1',
+        'System instruction: You title conversations between a user and a coding agent.\n\n<message>\nHelp\n</message>',
+      );
+      writeBrain(
+        'ephemeral-polish-1',
+        '<USER_REQUEST>\nSystem instruction: Polish this user prompt.\n\nfix bug\n</USER_REQUEST>',
+      );
+
+      // 7. Ephemeral macOS per-user temp cwd (/var/folders/.../T) -> skip
+      final macTempDir = p.join(
+        temp.path,
+        'private',
+        'var',
+        'folders',
+        't2',
+        'abc123',
+        'T',
+      );
+      Directory(macTempDir).createSync(recursive: true);
+      File(
+        p.join(
+          agyRoot,
+          'brain',
+          'ephemeral-temp-cwd-1',
+          '.system_generated',
+          'logs',
+          'transcript.jsonl',
+        ),
+      )
+        ..parent.createSync(recursive: true)
+        ..writeAsStringSync(
+          '${jsonEncode({
+            'step_index': 0,
+            'type': 'USER_INPUT',
+            'cwd': '/private/var/folders/t2/abc123/T',
+            'created_at': '2026-12-05T04:15:00Z',
+            'content': 'Some helper prompt',
+          })}\n',
+        );
 
       final catalog = createCatalog();
       final projects = await catalog.projects();

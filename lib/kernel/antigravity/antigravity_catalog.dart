@@ -238,6 +238,11 @@ class AntigravityCatalog implements SessionCatalog, MovesSessions {
 
         final promptTitle = parsed.title;
         final pbTitle = _cleanTitle(pb?.title);
+        if (existing == null &&
+            pbTitle != null &&
+            pbTitle.startsWith('System instruction: ')) {
+          continue;
+        }
         final resolvedTitle = (promptTitle != null && promptTitle.isNotEmpty)
             ? promptTitle
             : pbTitle;
@@ -256,6 +261,7 @@ class AntigravityCatalog implements SessionCatalog, MovesSessions {
           transcriptCwd: parsed.cwd,
         );
         if (cwd == null || cwd.isEmpty) continue;
+        if (existing == null && _isEphemeralTempCwd(cwd)) continue;
         if (!_safeDirExists(cwd)) continue;
 
         var updatedAt =
@@ -592,6 +598,20 @@ class AntigravityCatalog implements SessionCatalog, MovesSessions {
     return '${text.substring(0, cut)}…';
   }
 
+  static final RegExp _macSystemTempDirRegex = RegExp(
+    r'^(/private)?/var/folders/[^/]+/[^/]+/T/?$',
+  );
+  static final RegExp _winTempDirRegex = RegExp(
+    r'^[A-Za-z]:[/\\]Users[/\\][^/\\]+[/\\]AppData[/\\]Local[/\\]Temp([/\\].*)?$',
+    caseSensitive: false,
+  );
+
+  static bool _isEphemeralTempCwd(String path) {
+    final norm = path.trim().replaceAll('\\', '/');
+    return _macSystemTempDirRegex.hasMatch(norm) ||
+        _winTempDirRegex.hasMatch(path.trim());
+  }
+
   static bool _isShadowOrSubagentUserInput(String raw) {
     if (raw.isEmpty) return false;
     // 1. Ayte-bridged shadow conversation created when an existing Ayte
@@ -614,6 +634,21 @@ class AntigravityCatalog implements SessionCatalog, MovesSessions {
     if (raw.contains(
       'When you are done, call the finish tool with your result.',
     )) {
+      return true;
+    }
+    // 4. Ayte/BaoCode one-shot helper calls routed through `agy --print`
+    //    (auto-titling, prompt polish, commit message, voice correction, etc.).
+    //    While running, `brain/<id>` exists briefly on disk and may be seen by
+    //    a concurrent `Workspace.refresh()`.
+    final stripped = raw
+        .replaceAll(_ignoredTagsRegex, '')
+        .replaceAll('<USER_REQUEST>', '')
+        .replaceAll('</USER_REQUEST>', '')
+        .trimLeft();
+    if (stripped.startsWith('System instruction: ') ||
+        raw.contains(
+          'You title conversations between a user and a coding agent.',
+        )) {
       return true;
     }
     return false;

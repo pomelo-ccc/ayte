@@ -991,4 +991,59 @@ void main() {
       ['sess-home-codex'],
     );
   });
+
+  test('skips ephemeral System instruction helper transcripts in brain/', () async {
+    final temp = Directory.systemTemp.createTempSync('search_agy_ephemeral_');
+    addTearDown(() => temp.deleteSync(recursive: true));
+
+    File(
+      p.join(
+        temp.path,
+        '.gemini',
+        'antigravity-cli',
+        'brain',
+        'ephemeral-title-run',
+        '.system_generated',
+        'logs',
+        'transcript.jsonl',
+      ),
+    )
+      ..parent.createSync(recursive: true)
+      ..writeAsStringSync([
+        jsonEncode({
+          'type': 'USER_INPUT',
+          'content':
+              'System instruction: You title conversations between a user and a coding agent.\n\n<message>\nUniqueTokenXyz\n</message>',
+        }),
+        jsonEncode({
+          'type': 'PLANNER_RESPONSE',
+          'content': 'Short title',
+        }),
+      ].join('\n'));
+
+    File(
+      p.join(
+        temp.path,
+        '.gemini',
+        'antigravity-cli',
+        'brain',
+        'normal-run',
+        '.system_generated',
+        'logs',
+        'transcript.jsonl',
+      ),
+    )
+      ..parent.createSync(recursive: true)
+      ..writeAsStringSync(
+        '${jsonEncode({'type': 'USER_INPUT', 'content': '<USER_REQUEST>\nNormalTokenAbc\n</USER_REQUEST>'})}\n',
+      );
+
+    final search = ClaudeConversationSearch(homeDir: temp.path);
+    expect(
+      (await search.search('NormalTokenAbc')).map((h) => h.sessionId),
+      ['normal-run'],
+    );
+    expect(await search.search('UniqueTokenXyz'), isEmpty);
+    expect(await search.search('You title conversations'), isEmpty);
+  });
 }

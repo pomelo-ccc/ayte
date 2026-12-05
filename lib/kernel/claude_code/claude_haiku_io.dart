@@ -305,68 +305,81 @@ Future<(String, int)> _runAntigravity(
   final stderr = process.stderr
       .transform(const Utf8Decoder(allowMalformed: true))
       .join();
-  final code = await process.exitCode.timeout(
-    Duration(minutes: tools == null ? 2 : 5),
-    onTimeout: () {
-      process.kill(ProcessSignal.sigkill);
-      throw const ClaudeHaikuException('Antigravity CLI took too long to answer.');
-    },
-  );
-  if (cancelled) throw const ClaudeHaikuCancelled();
-  await stdout;
+  final cleanedIds = <String>{};
+  try {
+    final code = await process.exitCode.timeout(
+      Duration(minutes: tools == null ? 2 : 5),
+      onTimeout: () {
+        process.kill(ProcessSignal.sigkill);
+        throw const ClaudeHaikuException(
+          'Antigravity CLI took too long to answer.',
+        );
+      },
+    );
+    if (cancelled) throw const ClaudeHaikuCancelled();
+    await stdout;
 
-  bool emitDecoded(Object? decoded) {
-    if (decoded is! Map) return false;
-    if (decoded['conversation_id'] case final String convId
-        when convId.isNotEmpty) {
-      _cleanupEphemeralAgyConversation(convId, childEnv);
-    }
-    if (decoded['response'] case final String response) {
-      onLine(
-        jsonEncode({
-          'type': 'result',
-          'subtype': 'success',
-          'is_error': decoded['status'] == 'ERROR',
-          'result': response,
-          if (decoded['usage'] is Map) 'usage': decoded['usage'],
-        }),
-      );
-      return true;
-    }
-    return false;
-  }
-
-  var matched = false;
-  for (final raw in stdoutLines) {
-    final trimmed = raw.trim();
-    if (!trimmed.startsWith('{')) continue;
-    try {
-      if (emitDecoded(jsonDecode(trimmed))) {
-        matched = true;
-      } else {
-        onLine(trimmed);
+    bool emitDecoded(Object? decoded) {
+      if (decoded is! Map) return false;
+      if (decoded['conversation_id'] case final String convId
+          when convId.isNotEmpty) {
+        cleanedIds.add(convId);
       }
-    } on FormatException {
-      // May be multi-line JSON; handled below.
+      if (decoded['response'] case final String response) {
+        onLine(
+          jsonEncode({
+            'type': 'result',
+            'subtype': 'success',
+            'is_error': decoded['status'] == 'ERROR',
+            'result': response,
+            if (decoded['usage'] is Map) 'usage': decoded['usage'],
+          }),
+        );
+        return true;
+      }
+      return false;
     }
-  }
-  if (!matched && stdoutLines.isNotEmpty) {
-    final joined = stdoutLines.join('\n').trim();
-    final braceStart = joined.indexOf('{');
-    if (braceStart >= 0) {
+
+    var matched = false;
+    for (final raw in stdoutLines) {
+      final trimmed = raw.trim();
+      if (!trimmed.startsWith('{')) continue;
       try {
-        matched = emitDecoded(jsonDecode(joined.substring(braceStart)));
+        if (emitDecoded(jsonDecode(trimmed))) {
+          matched = true;
+        } else {
+          onLine(trimmed);
+        }
       } on FormatException {
-        // Leave raw lines below.
+        // May be multi-line JSON; handled below.
       }
     }
-    if (!matched) {
-      for (final raw in stdoutLines) {
-        onLine(raw);
+    if (!matched && stdoutLines.isNotEmpty) {
+      final joined = stdoutLines.join('\n').trim();
+      final braceStart = joined.indexOf('{');
+      if (braceStart >= 0) {
+        try {
+          matched = emitDecoded(jsonDecode(joined.substring(braceStart)));
+        } on FormatException {
+          // Leave raw lines below.
+        }
       }
+      if (!matched) {
+        for (final raw in stdoutLines) {
+          onLine(raw);
+        }
+      }
+    }
+    return (await stderr, code);
+  } finally {
+    for (final line in stdoutLines) {
+      final match = _agyConvIdRegex.firstMatch(line);
+      if (match != null) cleanedIds.add(match.group(1)!);
+    }
+    for (final convId in cleanedIds) {
+      await _cleanupEphemeralAgyConversation(convId, childEnv);
     }
   }
-  return (await stderr, code);
 }
 
 Future<(String, int)> _runCodeBuddy(
@@ -656,10 +669,14 @@ Future<(String, int)> _runCodexCli(
   }
 }
 
-void _cleanupEphemeralAgyConversation(
+final _agyConvIdRegex = RegExp(
+  r'"conversation_id"\s*:\s*"([A-Za-z0-9_-]+)"',
+);
+
+Future<void> _cleanupEphemeralAgyConversation(
   String convId,
   Map<String, String> env,
-) {
+) async {
   // Guard against any path traversal characters.
   if (!RegExp(r'^[A-Za-z0-9_-]+$').hasMatch(convId)) return;
   final home =
@@ -670,16 +687,24 @@ void _cleanupEphemeralAgyConversation(
       '';
   if (home.isEmpty) return;
   final root = '$home/.gemini/antigravity-cli';
-  for (final ext in const ['.db', '.db-wal', '.db-shm', '.pb']) {
-    unawaited(
-      File('$root/conversations/$convId$ext').delete().catchError((Object _) => File('')),
-    );
+  for (final path in [
+    for (final ext in const ['.db', '.db-wal', '.db-shm', '.pb'])
+      '$root/conversations/$convId$ext',
+    '$root/presence/$convId.lock',
+  ]) {
+    try {
+      final file = File(path);
+      if (file.existsSync()) await file.delete();
+    } on Object {
+      // Ignore cleanup failures.
+    }
   }
-  unawaited(
-    Directory('$root/brain/$convId')
-        .delete(recursive: true)
-        .catchError((Object _) => Directory('')),
-  );
+  try {
+    final brainDir = Directory('$root/brain/$convId');
+    if (brainDir.existsSync()) await brainDir.delete(recursive: true);
+  } on Object {
+    // Ignore cleanup failures.
+  }
 }
 
 /// [_run] on BaoCode's own core: one turn of an engine in an isolate of its

@@ -595,6 +595,7 @@ String _fallbackSessionId(String filePath, _SourceKind kind) {
   String rawText,
 ) {
   final buffer = StringBuffer();
+  var sawUserInput = false;
   for (final rawLine in const LineSplitter().convert(rawText)) {
     final line = rawLine.trim();
     if (line.isEmpty || !line.startsWith('{')) continue;
@@ -609,6 +610,15 @@ String _fallbackSessionId(String filePath, _SourceKind kind) {
     if (type == 'USER_INPUT') {
       final raw = _extractAgyContentText(step['content']);
       final cleaned = _cleanAntigravityUserInput(raw);
+      if (!sawUserInput) {
+        sawUserInput = true;
+        if (cleaned.startsWith('System instruction: ') ||
+            raw.contains(
+              'You title conversations between a user and a coding agent.',
+            )) {
+          return (sessionId: brainId, text: '');
+        }
+      }
       if (cleaned.isNotEmpty) {
         buffer.writeln(cleaned);
       }
