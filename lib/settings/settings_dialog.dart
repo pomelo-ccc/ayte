@@ -23,7 +23,6 @@ import '../ide/ide_back_button.dart';
 import '../ide/ide_modern_ui.dart' show IdeModernUI;
 import '../sidebar/sidebar.dart' show SidebarIconButton;
 import '../theme/workbench_theme.dart' show themeColors;
-import '../workspace/islands.dart' show Islands;
 import 'pages/settings_widgets.dart' show SettingsColors;
 import '../theme/svg_icons.dart';
 
@@ -802,9 +801,9 @@ class SettingsDialogState extends State<SettingsDialog> {
           ),
         ),
         Padding(
-          padding: const EdgeInsets.fromLTRB(8, 6, 8, 10),
+          padding: const EdgeInsets.fromLTRB(10, 6, 10, 12),
           child: SizedBox(
-            height: 29,
+            height: 31,
             child: TextField(
               controller: _search,
               style: TextStyle(
@@ -822,22 +821,27 @@ class SettingsDialogState extends State<SettingsDialog> {
                 ),
                 prefixIcon: Icon(
                   Codicons.search,
-                  size: 13.5,
+                  size: 14,
                   color: SettingsColors.iconTertiary,
                 ),
-                prefixIconConstraints: const BoxConstraints(minWidth: 30),
-                contentPadding: const EdgeInsets.symmetric(vertical: 7),
+                prefixIconConstraints: const BoxConstraints(minWidth: 32),
+                contentPadding: const EdgeInsets.symmetric(
+                  vertical: 7,
+                  horizontal: 10,
+                ),
                 filled: true,
-                fillColor: SettingsColors.hover,
+                fillColor: themeColors.dark
+                    ? SettingsColors.hover
+                    : Colors.white.withValues(alpha: 0.72),
                 enabledBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(Islands.rowRadius),
+                  borderRadius: BorderRadius.circular(999),
                   borderSide: BorderSide(
                     color: SettingsColors.stroke,
                     width: 0.75,
                   ),
                 ),
                 focusedBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(Islands.rowRadius),
+                  borderRadius: BorderRadius.circular(999),
                   borderSide: BorderSide(
                     color: colors['focusBorder'],
                     width: 1,
@@ -851,12 +855,12 @@ class SettingsDialogState extends State<SettingsDialog> {
           child: SmoothScrolling(
             builder: (context, controller) => SingleChildScrollView(
               controller: controller,
-              padding: const EdgeInsets.fromLTRB(8, 0, 8, 10),
+              padding: const EdgeInsets.fromLTRB(10, 2, 10, 14),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   for (final (index, group) in groups.indexed) ...[
-                    if (index > 0) const SizedBox(height: 10),
+                    if (index > 0) const SizedBox(height: 14),
                     _NavGroupHeader(
                       label: categoryLabel(context, group.category),
                       count: group.sections.length,
@@ -866,39 +870,22 @@ class SettingsDialogState extends State<SettingsDialog> {
                       collapsible: !searching,
                       onToggle: () => _toggleCategory(group.category),
                     ),
-                    if (searching || !_keptCollapsed.contains(group.category))
-                      Container(
-                        margin: const EdgeInsets.only(top: 3),
-                        padding: const EdgeInsets.all(3),
-                        decoration: BoxDecoration(
-                          color: (themeColors.dark ? Colors.white : Colors.black)
-                              .withValues(alpha: themeColors.dark ? 0.025 : 0.02),
-                          borderRadius: BorderRadius.circular(9),
-                          border: Border.all(
-                            color: SettingsColors.stroke.withValues(alpha: 0.7),
-                            width: 0.75,
-                          ),
+                    if (searching || !_keptCollapsed.contains(group.category)) ...[
+                      const SizedBox(height: 3),
+                      for (final (itemIndex, section)
+                          in group.sections.indexed) ...[
+                        if (itemIndex > 0) const SizedBox(height: 1.5),
+                        _NavItem(
+                          icon: icon(section),
+                          label: label(context, section),
+                          selected: section == _section,
+                          onTap: () {
+                            show(section);
+                            _closeDrawer();
+                          },
                         ),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            for (final (itemIndex, section)
-                                in group.sections.indexed) ...[
-                              if (itemIndex > 0) const SizedBox(height: 1),
-                              _NavItem(
-                                icon: icon(section),
-                                label: label(context, section),
-                                selected: section == _section,
-                                onTap: () {
-                                  show(section);
-                                  _closeDrawer();
-                                },
-                              ),
-                            ],
-                          ],
-                        ),
-                      ),
+                      ],
+                    ],
                   ],
                 ],
               ),
@@ -936,78 +923,8 @@ class _NavGroupHeaderState extends State<_NavGroupHeader> {
 
   @override
   Widget build(BuildContext context) {
-    final active = _hover && widget.collapsible;
-    final header = Container(
-      height: 24,
-      padding: const EdgeInsets.symmetric(horizontal: 8),
-      decoration: BoxDecoration(
-        color: active ? SettingsColors.hover : Colors.transparent,
-        borderRadius: BorderRadius.circular(6),
-      ),
-      child: Row(
-        children: [
-          if (widget.collapsible) ...[
-            Icon(
-              widget.collapsed ? Codicons.chevronRight : Codicons.chevronDown,
-              size: 11,
-              color: active || widget.collapsed
-                  ? SettingsColors.textSecondary
-                  : SettingsColors.iconTertiary.withValues(alpha: 0.75),
-            ),
-            const SizedBox(width: 5),
-          ],
-          Expanded(
-            child: Text(
-              widget.label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: active
-                    ? SettingsColors.textPrimary
-                    : SettingsColors.textTertiary,
-                fontSize: 11.5,
-                fontWeight: FontWeight.w600,
-                letterSpacing: 0.25,
-                height: 1.2,
-              ),
-            ),
-          ),
-          if (widget.collapsed) ...[
-            if (widget.hasSelected) ...[
-              Container(
-                width: 5,
-                height: 5,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: AppColors.claude.withValues(alpha: 0.9),
-                ),
-              ),
-              const SizedBox(width: 5),
-            ],
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 5.5, vertical: 1),
-              decoration: BoxDecoration(
-                color: SettingsColors.hover,
-                borderRadius: BorderRadius.circular(6),
-                border: Border.all(
-                  color: SettingsColors.stroke.withValues(alpha: 0.7),
-                  width: 0.75,
-                ),
-              ),
-              child: Text(
-                '${widget.count}',
-                style: TextStyle(
-                  color: SettingsColors.textTertiary,
-                  fontSize: 10,
-                  fontWeight: FontWeight.w500,
-                  fontFeatures: const [FontFeature.tabularFigures()],
-                ),
-              ),
-            ),
-          ],
-        ],
-      ),
-    );
+    final showControls =
+        widget.collapsible && (widget.collapsed || _hover);
     return MouseRegion(
       cursor: widget.collapsible
           ? SystemMouseCursors.click
@@ -1017,7 +934,60 @@ class _NavGroupHeaderState extends State<_NavGroupHeader> {
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: widget.collapsible ? widget.onToggle : null,
-        child: header,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  widget.label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: _hover && widget.collapsible
+                        ? SettingsColors.textSecondary
+                        : SettingsColors.textTertiary,
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w500,
+                    height: 1.25,
+                  ),
+                ),
+              ),
+              if (widget.collapsed && widget.hasSelected) ...[
+                Container(
+                  width: 5,
+                  height: 5,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: SettingsColors.textSecondary,
+                  ),
+                ),
+                const SizedBox(width: 5),
+              ],
+              if (widget.collapsed) ...[
+                Text(
+                  '${widget.count}',
+                  style: TextStyle(
+                    color: SettingsColors.textTertiary,
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w500,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+                const SizedBox(width: 3),
+              ],
+              AnimatedOpacity(
+                opacity: showControls ? 1 : 0,
+                duration: const Duration(milliseconds: 120),
+                child: Icon(
+                  widget.collapsed ? Codicons.chevronRight : Codicons.chevronDown,
+                  size: 11.5,
+                  color: SettingsColors.iconTertiary,
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -1047,8 +1017,11 @@ class _NavItemState extends State<_NavItem> {
   Widget build(BuildContext context) {
     final selected = widget.selected;
     final dark = themeColors.dark;
-    final activeBg = (dark ? Colors.white : Colors.black).withValues(
-      alpha: dark ? 0.08 : 0.055,
+    final selectedBg = (dark ? Colors.white : Colors.black).withValues(
+      alpha: dark ? 0.09 : 0.065,
+    );
+    final hoverBg = (dark ? Colors.white : Colors.black).withValues(
+      alpha: dark ? 0.045 : 0.032,
     );
     return Semantics(
       button: true,
@@ -1060,70 +1033,40 @@ class _NavItemState extends State<_NavItem> {
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: widget.onTap,
-          child: Stack(
-            children: [
-              Container(
-                height: 28,
-                padding: const EdgeInsets.symmetric(horizontal: 8),
-                decoration: BoxDecoration(
-                  color: selected
-                      ? activeBg
-                      : (_hover ? SettingsColors.hover : null),
-                  borderRadius: BorderRadius.circular(6),
-                  border: selected
-                      ? Border.all(
-                          color: SettingsColors.stroke.withValues(alpha: 0.65),
-                          width: 0.75,
-                        )
-                      : null,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 100),
+            height: 30,
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            decoration: BoxDecoration(
+              color: selected ? selectedBg : (_hover ? hoverBg : Colors.transparent),
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Row(
+              children: [
+                AppIcon(
+                  widget.icon,
+                  size: 15,
+                  color: selected || _hover
+                      ? SettingsColors.textPrimary
+                      : SettingsColors.textSecondary,
                 ),
-                child: Row(
-                  children: [
-                    AppIcon(
-                      widget.icon,
-                      size: 14.5,
-                      color: selected
-                          ? AppColors.claude.withValues(alpha: 0.95)
-                          : (_hover
-                                ? SettingsColors.textSecondary
-                                : SettingsColors.iconTertiary),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        widget.label,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: selected
-                              ? SettingsColors.textPrimary
-                              : (_hover
-                                    ? SettingsColors.textPrimary
-                                    : SettingsColors.textSecondary),
-                          fontSize: 12.8,
-                          fontWeight: selected
-                              ? FontWeight.w600
-                              : FontWeight.normal,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              if (selected)
-                Positioned(
-                  left: 2.5,
-                  top: 6,
-                  bottom: 6,
-                  width: 2.5,
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      color: AppColors.claude.withValues(alpha: 0.9),
-                      borderRadius: BorderRadius.circular(1.5),
+                const SizedBox(width: 9),
+                Expanded(
+                  child: Text(
+                    widget.label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: selected || _hover
+                          ? SettingsColors.textPrimary
+                          : SettingsColors.textPrimary.withValues(alpha: 0.88),
+                      fontSize: 13,
+                      fontWeight: selected ? FontWeight.w500 : FontWeight.w400,
                     ),
                   ),
                 ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
