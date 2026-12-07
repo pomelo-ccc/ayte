@@ -59,6 +59,10 @@ abstract final class KernelSettings {
   /// `null` to use the `agy` CLI default.
   static int? Function() antigravityBgIdleNudgeSeconds = () => null;
 
+  /// Active UI language code (for example `'zh'` or `'en'`) supplied by app
+  /// startup so kernels can align todo/step checklist language with the UI.
+  static String? Function() uiLanguageCode = () => null;
+
   /// Returns configured Antigravity runtime resilience environment overrides
   /// (`AGY_CLI_MODEL_API_MAX_RETRIES`,
   /// `AGY_CLI_BACKGROUND_TASK_IDLE_NUDGE_SECONDS`), omitting defaults (`null`).

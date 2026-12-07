@@ -975,9 +975,28 @@ printf '%s\\n' '{"event":"result","result":{"status":"SUCCESS","response":"done"
         sdkInstructions: 'SDK feature guide.',
       )!;
       expect(defaultInstr, contains('<citing_code>'));
+      expect(defaultInstr, contains('<checklist_language>'));
       expect(defaultInstr, contains('Project notes.'));
       expect(defaultInstr, contains('SDK feature guide.'));
       expect(defaultInstr, contains(CommitAttribution.baoCodeCommit));
+      expect(defaultInstr, isNot(contains('# Checklist & Response Language')));
+
+      final prevLang = KernelSettings.uiLanguageCode;
+      addTearDown(() => KernelSettings.uiLanguageCode = prevLang);
+      KernelSettings.uiLanguageCode = () => 'zh';
+      final zhInstr = AntigravityTransport.buildSessionInstructions(
+        launch: const ClaudeLaunch(cwd: '/app'),
+      )!;
+      expect(zhInstr, contains('<checklist_language>'));
+      expect(zhInstr, contains('# Checklist & Response Language'));
+      expect(zhInstr, contains('Simplified Chinese'));
+
+      final enInstr = AntigravityTransport.buildSessionInstructions(
+        launch: const ClaudeLaunch(cwd: '/app'),
+        uiLanguageCode: 'en',
+      )!;
+      expect(enInstr, contains('<checklist_language>'));
+      expect(enInstr, isNot(contains('# Checklist & Response Language')));
 
       final ownPromptInstr = AntigravityTransport.buildSessionInstructions(
         launch: const ClaudeLaunch(
@@ -990,6 +1009,11 @@ printf '%s\\n' '{"event":"result","result":{"status":"SUCCESS","response":"done"
         ),
       )!;
       expect(ownPromptInstr, isNot(contains('<citing_code>')));
+      expect(ownPromptInstr, isNot(contains('<checklist_language>')));
+      expect(
+        ownPromptInstr,
+        isNot(contains('# Checklist & Response Language')),
+      );
       expect(ownPromptInstr, contains('Custom System Instructions'));
       expect(ownPromptInstr, contains('You are a bot.'));
       expect(ownPromptInstr, contains('Do NOT add any Co-Authored-By'));

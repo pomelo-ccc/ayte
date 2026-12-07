@@ -363,9 +363,17 @@ class ClaudeLaunch {
 
   /// What the chat asks of the agent besides Claude Code's own prompt: how
   /// to cite code and point at files, so the chat can open them, and what
-  /// of Markdown the chat draws besides GitHub's.
+  /// of Markdown the chat draws besides GitHub's, plus checklist language
+  /// guidance.
   static const appendedSystemPrompt =
-      '$citingCode\n\n$fileLinks\n\n$formatting';
+      '$citingCode\n\n$fileLinks\n\n$formatting\n\n$checklistLanguage';
+
+  /// Keeps step/todo checklist titles in the user's conversation language
+  /// instead of echoing English tool schema examples.
+  static const checklistLanguage = '''
+<checklist_language>
+When calling `update_steps`, `TodoWrite`, or `TaskCreate`/`TaskUpdate`, always write step/todo titles (`title`, `content`, `subject`, and `activeForm`) in the same natural language as the user's conversation / your reply (for example, concise Simplified Chinese when conversing in Chinese), never defaulting to English solely because tool schemas and examples are written in English.
+</checklist_language>''';
 
   /// Has the agent cite code as ```` ```12:15:path ```` blocks, which the
   /// chat shows as cards that open the file there (see code_citation.dart).

@@ -238,6 +238,8 @@ Future<void> main(List<String> arguments) async {
   // background, through the proxy.
   EmojiSheet.start(EmojiSheetStore.cache());
   final locale = AppLocale(storage: files?.argv);
+  KernelSettings.uiLanguageCode = () =>
+      (locale.locale ?? AppLocale.systemLocale()).languageCode;
   // The agents to go on once the usage limit resets, kept beside
   // state.json: one due while the app was closed goes on as it opens.
   if (!kIsWeb) {

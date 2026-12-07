@@ -1723,6 +1723,7 @@ class AntigravityTransport implements ClaudeCodeTransport {
   static String? buildSessionInstructions({
     required ClaudeLaunch launch,
     String? sdkInstructions,
+    String? uiLanguageCode,
   }) {
     final sections = <String>[];
     final custom = launch.instructions?.trim() ?? '';
@@ -1738,6 +1739,18 @@ class AntigravityTransport implements ClaudeCodeTransport {
       if (custom.isNotEmpty) sections.add(custom);
     } else {
       sections.add(ClaudeLaunch.appendedSystemPrompt);
+      final lang = (uiLanguageCode ?? KernelSettings.uiLanguageCode())
+          ?.trim()
+          .toLowerCase();
+      if (lang != null && (lang == 'zh' || lang.startsWith('zh-'))) {
+        sections.add(
+          '# Checklist & Response Language\n'
+          'The user interface language is Simplified Chinese (`zh-CN`). Unless '
+          'the user explicitly writes in another language, keep replies and all '
+          'todo/step checklist titles (`update_steps`, `TodoWrite`) in concise '
+          'Simplified Chinese.',
+        );
+      }
       if (custom.isNotEmpty) sections.add(custom);
     }
 
