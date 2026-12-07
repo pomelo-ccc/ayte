@@ -10,6 +10,8 @@ import '../../ide/ide_hover.dart';
 import '../../ide/ide_menu.dart';
 import '../../kernel/antigravity/antigravity_cli.dart';
 import '../../kernel/claude_code/claude_cli_transport.dart';
+import '../../kernel/claude_code/claude_code_transport.dart'
+    show ClaudeUnavailable;
 import '../../kernel/claude_code/claude_core_setting.dart';
 import '../../kernel/claude_code/claude_path_setting.dart';
 import '../../kernel/codebuddy/codebuddy_cli.dart';
@@ -122,6 +124,8 @@ class KernelsSettingsPage extends StatefulWidget {
     this.settings,
     this.workspace,
     this.antigravityStatus,
+    this.antigravityInstallations,
+    this.updateAntigravity,
     this.statusProbe,
     this.dataDirLookup,
     this.pickExecutable,
@@ -132,6 +136,9 @@ class KernelsSettingsPage extends StatefulWidget {
   final UserSettings? settings;
   final Workspace? workspace;
   final Future<LocalClaudeStatus?> Function()? antigravityStatus;
+  final Future<AntigravityInstallationsReport?> Function()?
+  antigravityInstallations;
+  final Future<AntigravityCliUpdateResult> Function()? updateAntigravity;
   final Future<LocalClaudeStatus?> Function(String kernelId)? statusProbe;
   final Future<String?> Function(String kernelId)? dataDirLookup;
   final Future<String?> Function()? pickExecutable;
@@ -145,12 +152,18 @@ class KernelsSettingsPage extends StatefulWidget {
 class _KernelsSettingsPageState extends State<KernelsSettingsPage> {
   final Map<String, Future<LocalClaudeStatus?>> _statusFutures = {};
   final Map<String, Future<String?>> _dataDirFutures = {};
+  Future<AntigravityInstallationsReport?>? _antigravityInstallationsFuture;
   final Map<String, bool> _checking = {};
   final Map<String, bool> _installing = {};
+  final Map<String, bool> _updating = {};
   final Map<String, String?> _feedback = {};
   final Map<String, bool> _feedbackError = {};
   final Map<String, String?> _lastConfiguredPath = {};
   final Set<String> _collapsedKernels = {};
+  String? _retriesDraft;
+  String? _retriesError;
+  String? _nudgeDraft;
+  String? _nudgeError;
   bool _stoppingAll = false;
 
   void _toggleKernelCard(String kernelId) => setState(() {
@@ -233,6 +246,31 @@ class _KernelsSettingsPageState extends State<KernelsSettingsPage> {
       return ClaudeCore.parse(s[ClaudeCore.settingKey]);
     }
     return ClaudeCore.current();
+  }
+
+  bool get _antigravityUseAcp {
+    if (widget.settings case final s?) {
+      return KernelSettings.parseBool(s[KernelSettings.antigravityUseAcpKey]);
+    }
+    return KernelSettings.antigravityUseAcp();
+  }
+
+  int? get _antigravityMaxApiRetries {
+    if (widget.settings case final s?) {
+      return KernelSettings.parseOptionalInt(
+        s[KernelSettings.antigravityMaxApiRetriesKey],
+      );
+    }
+    return KernelSettings.antigravityMaxApiRetries();
+  }
+
+  int? get _antigravityBgIdleNudgeSeconds {
+    if (widget.settings case final s?) {
+      return KernelSettings.parseOptionalInt(
+        s[KernelSettings.antigravityBgIdleNudgeSecondsKey],
+      );
+    }
+    return KernelSettings.antigravityBgIdleNudgeSeconds();
   }
 
   Future<void> _writeSetting(String key, Object? value) async {
@@ -336,6 +374,84 @@ class _KernelsSettingsPageState extends State<KernelsSettingsPage> {
     if (mounted) setState(() {});
   }
 
+  Future<void> _setAntigravityUseAcp(bool value) async {
+    if (widget.settings != null) {
+      await _writeSetting(
+        KernelSettings.antigravityUseAcpKey,
+        value ? true : null,
+      );
+    } else {
+      await KernelSettings.saveAntigravityUseAcp(value);
+    }
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _setAntigravityOptionalInt({
+    required String key,
+    required Future<void> Function(int? value) saveFallback,
+    required String raw,
+    required void Function(String? draft) setDraft,
+    required void Function(String? error) setError,
+  }) async {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) {
+      if (mounted) {
+        setState(() {
+          setDraft(null);
+          setError(null);
+        });
+      }
+      if (widget.settings != null) {
+        await _writeSetting(key, null);
+      } else {
+        await saveFallback(null);
+      }
+      if (mounted) setState(() {});
+      return;
+    }
+    final parsed = KernelSettings.parseOptionalInt(trimmed);
+    if (parsed == null) {
+      if (mounted) {
+        setState(() {
+          setDraft(trimmed);
+          setError(context.l10n.kernelsInvalidNonNegativeInt);
+        });
+      }
+      return;
+    }
+    if (mounted) {
+      setState(() {
+        setDraft('$parsed');
+        setError(null);
+      });
+    }
+    if (widget.settings != null) {
+      await _writeSetting(key, parsed);
+    } else {
+      await saveFallback(parsed);
+    }
+    if (mounted) {
+      setState(() {
+        setDraft(null);
+      });
+    }
+  }
+
+  Future<AntigravityInstallationsReport?> _probeAntigravityInstallations(
+    Future<LocalClaudeStatus?> statusFuture,
+  ) async {
+    if (kIsWeb) return null;
+    if (widget.antigravityInstallations case final custom?) {
+      return custom();
+    }
+    if (widget.statusProbe != null || widget.antigravityStatus != null) {
+      return null;
+    }
+    await statusFuture;
+    return LocalAntigravity.lastInstallationsReport ??
+        await LocalAntigravity.detectInstallations();
+  }
+
   Future<LocalClaudeStatus?> _probeStatus(_KernelSpec spec) {
     if (kIsWeb) return Future.value(null);
     if (widget.statusProbe case final custom?) {
@@ -359,6 +475,9 @@ class _KernelsSettingsPageState extends State<KernelsSettingsPage> {
   void _refreshStatus(_KernelSpec spec, {bool notify = true}) {
     final future = _probeStatus(spec);
     _statusFutures[spec.id] = future;
+    if (spec.id == antigravityBuiltinProviderId) {
+      _antigravityInstallationsFuture = _probeAntigravityInstallations(future);
+    }
     _checking[spec.id] = true;
     if (notify && mounted) setState(() {});
     unawaited(
@@ -415,6 +534,47 @@ class _KernelsSettingsPageState extends State<KernelsSettingsPage> {
       setState(() {
         _installing[spec.id] = false;
         _feedback[spec.id] = '$error';
+        _feedbackError[spec.id] = true;
+      });
+    }
+  }
+
+  Future<void> _updateAntigravityCli(_KernelSpec spec) async {
+    final l10n = context.l10n;
+    setState(() {
+      _updating[spec.id] = true;
+      _feedback[spec.id] = null;
+      _feedbackError[spec.id] = false;
+    });
+    try {
+      final result =
+          await (widget.updateAntigravity ?? LocalAntigravity.updateCli)();
+      if (!mounted) return;
+      final prev = result.previousVersion?.trim();
+      final next = result.updatedVersion?.trim();
+      final message = (prev != null && next != null && prev != next)
+          ? l10n.kernelsUpdateToVersion(prev, next)
+          : (next != null && next.isNotEmpty)
+          ? l10n.kernelsUpdateUpToDate(next)
+          : l10n.kernelsUpdateDone(spec.label);
+      setState(() {
+        _updating[spec.id] = false;
+        _feedback[spec.id] = message;
+        _feedbackError[spec.id] = false;
+      });
+      _refreshStatus(spec);
+    } on Object catch (error) {
+      if (!mounted) return;
+      final message = switch (error) {
+        ClaudeUnavailable(:final message, :final detail?)
+            when detail.trim().isNotEmpty =>
+          '$message: ${detail.trim()}',
+        ClaudeUnavailable(:final message) => message,
+        _ => '$error',
+      };
+      setState(() {
+        _updating[spec.id] = false;
+        _feedback[spec.id] = message;
         _feedbackError[spec.id] = true;
       });
     }
@@ -618,6 +778,9 @@ class _KernelsSettingsPageState extends State<KernelsSettingsPage> {
     final activeCount = KernelRuntime.instance.activeCount(spec.id);
     final checking = _checking[spec.id] == true;
     final installing = _installing[spec.id] == true;
+    final updating = _updating[spec.id] == true;
+    final isAntigravity = spec.id == antigravityBuiltinProviderId;
+    final acpActive = isAntigravity && _antigravityUseAcp;
     final feedback = _feedback[spec.id];
     final feedbackError = _feedbackError[spec.id] == true;
     final canPick =
@@ -666,6 +829,8 @@ class _KernelsSettingsPageState extends State<KernelsSettingsPage> {
               dotColor: dotColor,
               versionBadge: statusBadge,
               versionColor: statusColor,
+              extraTag: acpActive ? 'ACP' : null,
+              extraTagColor: AppColors.caution,
               activeCount: activeCount,
               enabled: enabled,
               canDisable: canDisable,
@@ -724,15 +889,36 @@ class _KernelsSettingsPageState extends State<KernelsSettingsPage> {
                     children: [
                       if (text.isNotEmpty)
                         _KernelPathStrip(text: text, isError: isError),
+                      if (isAntigravity && !loading && data is LocalClaudeFound)
+                        FutureBuilder<AntigravityInstallationsReport?>(
+                          future: _antigravityInstallationsFuture,
+                          builder: (context, installSnap) {
+                            final report = installSnap.data;
+                            if (report == null ||
+                                report.configuredPathMissing ||
+                                report.duplicateInstallations.isEmpty) {
+                              return const SizedBox.shrink();
+                            }
+                            final paths = report.duplicateInstallations
+                                .map((d) => d.displayLabel)
+                                .join(' · ');
+                            final hasShadow = report.duplicateInstallations.any(
+                              (d) => d.shadowsSelected,
+                            );
+                            final notice = hasShadow
+                                ? '${l10n.kernelsDuplicateBinariesNotice(paths)} ${l10n.kernelsDuplicateShadowHint}'
+                                : l10n.kernelsDuplicateBinariesNotice(paths);
+                            return Padding(
+                              padding: const EdgeInsets.only(top: 6),
+                              child: _KernelNoticeStrip(text: notice),
+                            );
+                          },
+                        ),
                       if (feedback != null && feedback.isNotEmpty) ...[
                         const SizedBox(height: 6),
-                        SelectableText(
-                          feedback,
-                          style: feedbackError
-                              ? SettingsText.description.copyWith(
-                                  color: themeColors['errorForeground'],
-                                )
-                              : SettingsText.description,
+                        _KernelFeedbackStrip(
+                          text: feedback,
+                          isError: feedbackError,
                         ),
                       ],
                       const SizedBox(height: 8),
@@ -772,6 +958,18 @@ class _KernelsSettingsPageState extends State<KernelsSettingsPage> {
                               icon: Codicons.discard,
                               secondary: true,
                               onPressed: () => unawaited(_setPath(spec, '')),
+                            ),
+                          if (isAntigravity && (resolvedExe != null || updating))
+                            IdeButton(
+                              label: updating
+                                  ? l10n.kernelsUpdatingButton
+                                  : l10n.kernelsUpdateButton,
+                              icon: Codicons.arrowUp,
+                              secondary: true,
+                              spinning: updating,
+                              onPressed: updating || checking
+                                  ? null
+                                  : () => unawaited(_updateAntigravityCli(spec)),
                             ),
                           if (spec.canAutoInstall && isMissing)
                             IdeButton(
@@ -841,6 +1039,72 @@ class _KernelsSettingsPageState extends State<KernelsSettingsPage> {
               onSubmitted: (value) => unawaited(_setExtraArgs(spec, value)),
             ),
           ),
+        if (!collapsed && isAntigravity) ...[
+          SettingsSwitchRow(
+            label: l10n.kernelsAcpBackendLabel,
+            description: l10n.kernelsAcpBackendDescription,
+            value: _antigravityUseAcp,
+            onChanged: (on) => unawaited(_setAntigravityUseAcp(on)),
+          ),
+          SettingsRow(
+            label: l10n.kernelsMaxApiRetriesLabel,
+            description: l10n.kernelsMaxApiRetriesDescription,
+            trailing: SettingsTextField(
+              value: _retriesDraft ?? (_antigravityMaxApiRetries?.toString() ?? ''),
+              hint: l10n.kernelsCliDefaultHint,
+              semanticLabel: '${spec.label} ${l10n.kernelsMaxApiRetriesLabel}',
+              width: 130,
+              onSubmitted: (value) => unawaited(
+                _setAntigravityOptionalInt(
+                  key: KernelSettings.antigravityMaxApiRetriesKey,
+                  saveFallback: KernelSettings.saveAntigravityMaxApiRetries,
+                  raw: value,
+                  setDraft: (draft) => _retriesDraft = draft,
+                  setError: (err) => _retriesError = err,
+                ),
+              ),
+            ),
+            below: [
+              if (_retriesError case final err?)
+                Text(
+                  err,
+                  style: SettingsText.description.copyWith(
+                    color: themeColors['errorForeground'],
+                  ),
+                ),
+            ],
+          ),
+          SettingsRow(
+            label: l10n.kernelsBgIdleNudgeLabel,
+            description: l10n.kernelsBgIdleNudgeDescription,
+            trailing: SettingsTextField(
+              value: _nudgeDraft ??
+                  (_antigravityBgIdleNudgeSeconds?.toString() ?? ''),
+              hint: l10n.kernelsCliDefaultHint,
+              semanticLabel: '${spec.label} ${l10n.kernelsBgIdleNudgeLabel}',
+              width: 130,
+              onSubmitted: (value) => unawaited(
+                _setAntigravityOptionalInt(
+                  key: KernelSettings.antigravityBgIdleNudgeSecondsKey,
+                  saveFallback:
+                      KernelSettings.saveAntigravityBgIdleNudgeSeconds,
+                  raw: value,
+                  setDraft: (draft) => _nudgeDraft = draft,
+                  setError: (err) => _nudgeError = err,
+                ),
+              ),
+            ),
+            below: [
+              if (_nudgeError case final err?)
+                Text(
+                  err,
+                  style: SettingsText.description.copyWith(
+                    color: themeColors['errorForeground'],
+                  ),
+                ),
+            ],
+          ),
+        ],
       ],
     );
   }
@@ -852,6 +1116,8 @@ class _KernelHeaderRow extends StatelessWidget {
     required this.dotColor,
     required this.versionBadge,
     required this.versionColor,
+    this.extraTag,
+    this.extraTagColor,
     required this.activeCount,
     required this.enabled,
     required this.canDisable,
@@ -865,6 +1131,8 @@ class _KernelHeaderRow extends StatelessWidget {
   final Color dotColor;
   final String? versionBadge;
   final Color? versionColor;
+  final String? extraTag;
+  final Color? extraTagColor;
   final int activeCount;
   final bool enabled;
   final bool canDisable;
@@ -984,6 +1252,8 @@ class _KernelHeaderRow extends StatelessWidget {
                         _KernelTag(spec.commandHint),
                         if (versionBadge case final version?)
                           _KernelTag(version, color: versionColor),
+                        if (extraTag case final tag?)
+                          _KernelTag(tag, color: extraTagColor),
                         if (activeCount > 0)
                           _KernelTag(
                             l10n.kernelsRunningBadge(activeCount),
@@ -1080,6 +1350,85 @@ class _KernelPathStrip extends StatelessWidget {
         style: isError
             ? SettingsText.path.copyWith(color: errColor)
             : SettingsText.path,
+      ),
+    );
+  }
+}
+
+class _KernelNoticeStrip extends StatelessWidget {
+  const _KernelNoticeStrip({required this.text});
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final accent = AppColors.caution;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+      decoration: BoxDecoration(
+        color: accent.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(
+          color: accent.withValues(alpha: 0.35),
+          width: 0.75,
+        ),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(top: 2, right: 6),
+            child: Icon(Codicons.warning, size: 13, color: accent),
+          ),
+          Expanded(
+            child: SelectableText(
+              text,
+              style: SettingsText.description.copyWith(color: accent),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _KernelFeedbackStrip extends StatelessWidget {
+  const _KernelFeedbackStrip({required this.text, this.isError = false});
+
+  final String text;
+  final bool isError;
+
+  @override
+  Widget build(BuildContext context) {
+    final accent = isError ? themeColors['errorForeground'] : AppColors.added;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+      decoration: BoxDecoration(
+        color: accent.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(
+          color: accent.withValues(alpha: 0.32),
+          width: 0.75,
+        ),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(top: 2, right: 6),
+            child: Icon(
+              isError ? Codicons.error : Codicons.check,
+              size: 13,
+              color: accent,
+            ),
+          ),
+          Expanded(
+            child: SelectableText(
+              text,
+              style: SettingsText.description.copyWith(color: accent),
+            ),
+          ),
+        ],
       ),
     );
   }

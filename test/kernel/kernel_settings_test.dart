@@ -4,11 +4,13 @@ import 'dart:io';
 import 'package:baocode/chat/chat_session.dart';
 import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_cli_transport.dart';
+import 'package:baocode/kernel/claude_code/claude_code_transport.dart';
 import 'package:baocode/kernel/claude_code/claude_environment.dart';
 import 'package:baocode/kernel/claude_code/claude_path_setting.dart';
 import 'package:baocode/kernel/codebuddy/codebuddy_cli.dart';
 import 'package:baocode/kernel/codex/codex_process_transport.dart';
 import 'package:baocode/kernel/kernel_event.dart';
+import 'package:baocode/kernel/kernel_registry.dart';
 import 'package:baocode/kernel/kernel_settings.dart';
 import 'package:baocode/kernel/kernel_types.dart';
 import 'package:baocode/workspace/preference_store.dart';
@@ -65,6 +67,25 @@ class _FakeAgentKernel implements AgentKernel {
   void send(KernelTurn turn) {}
 }
 
+class _StubTransport implements ClaudeCodeTransport {
+  final StreamController<Map<String, Object?>> _messages =
+      StreamController.broadcast();
+
+  @override
+  Stream<Map<String, Object?>> get messages => _messages.stream;
+
+  @override
+  Future<void> get exited => Future.value();
+
+  @override
+  void write(Map<String, Object?> message) {}
+
+  @override
+  void close() {
+    unawaited(_messages.close());
+  }
+}
+
 class _EmptyCatalog implements SessionCatalog {
   const _EmptyCatalog();
 
@@ -85,6 +106,9 @@ void main() {
     KernelSettings.keepAlive = () => false;
     KernelSettings.prewarmOnStartup = () => false;
     KernelSettings.extraArgsMap = () => const {};
+    KernelSettings.antigravityUseAcp = () => false;
+    KernelSettings.antigravityMaxApiRetries = () => null;
+    KernelSettings.antigravityBgIdleNudgeSeconds = () => null;
     KernelSettings.changes = null;
     ClaudeCodePathSetting.current = () => null;
     CodexPathSetting.current = () => null;
@@ -129,6 +153,38 @@ void main() {
         ),
         ['--flag', 'hello world', '--single=a b', 'escaped arg'],
       );
+    });
+
+    test('parses optional non-negative integers and Antigravity env overrides', () {
+      expect(KernelSettings.antigravityUseAcp(), isFalse);
+      expect(KernelSettings.antigravityMaxApiRetries(), isNull);
+      expect(KernelSettings.antigravityBgIdleNudgeSeconds(), isNull);
+
+      expect(KernelSettings.parseOptionalInt(null), isNull);
+      expect(KernelSettings.parseOptionalInt(''), isNull);
+      expect(KernelSettings.parseOptionalInt('  '), isNull);
+      expect(KernelSettings.parseOptionalInt('abc'), isNull);
+      expect(KernelSettings.parseOptionalInt(-1), isNull);
+      expect(KernelSettings.parseOptionalInt('-3'), isNull);
+      expect(KernelSettings.parseOptionalInt(1.5), isNull);
+      expect(KernelSettings.parseOptionalInt(true), isNull);
+
+      expect(KernelSettings.parseOptionalInt(0), 0);
+      expect(KernelSettings.parseOptionalInt(' 5 '), 5);
+      expect(KernelSettings.parseOptionalInt(30.0), 30);
+
+      expect(KernelSettings.toOptionalIntJson(null), isNull);
+      expect(KernelSettings.toOptionalIntJson(-1), isNull);
+      expect(KernelSettings.toOptionalIntJson(0), 0);
+      expect(KernelSettings.toOptionalIntJson(45), 45);
+
+      expect(KernelSettings.antigravityEnvOverrides(), isEmpty);
+      KernelSettings.antigravityMaxApiRetries = () => 4;
+      KernelSettings.antigravityBgIdleNudgeSeconds = () => 90;
+      expect(KernelSettings.antigravityEnvOverrides(), {
+        'AGY_CLI_MODEL_API_MAX_RETRIES': '4',
+        'AGY_CLI_BACKGROUND_TASK_IDLE_NUDGE_SECONDS': '90',
+      });
     });
   });
 
@@ -352,5 +408,110 @@ void main() {
     expect(stopped, isTrue);
     expect(KernelRuntime.instance.activeCount('codex'), 0);
     expect(notifications, greaterThanOrEqualTo(1));
+  });
+
+  group('KernelRegistry.startAntigravityKernelSession', () {
+    test(
+      'routes between stream-json and ACP, injects AGY_CLI_* overrides, and keeps remote/custom/CodeBuddy intact',
+      () async {
+        final calls = <({String route, ClaudeLaunch launch})>[];
+        Future<ClaudeCodeTransport> record(String route, ClaudeLaunch launch) async {
+          calls.add((route: route, launch: launch));
+          return _StubTransport();
+        }
+
+        KernelSettings.antigravityUseAcp = () => false;
+        KernelSettings.antigravityMaxApiRetries = () => 6;
+        KernelSettings.antigravityBgIdleNudgeSeconds = () => 90;
+
+        // 1. Standard Antigravity launch with stream-json + AGY_CLI_* env overrides.
+        await KernelRegistry.startAntigravityKernelSession(
+          const ClaudeLaunch(
+            cwd: '/local/repo',
+            model: 'gemini-4-neon',
+            userServers: true,
+          ),
+          startAcp: (l) => record('acp', l),
+          startDirect: (l) => record('direct', l),
+          startDefault: (l) => record('default', l),
+        );
+        expect(calls.last.route, 'default');
+        expect(calls.last.launch.userServers, isTrue);
+        expect(calls.last.launch.env, {
+          'AGY_CLI_MODEL_API_MAX_RETRIES': '6',
+          'AGY_CLI_BACKGROUND_TASK_IDLE_NUDGE_SECONDS': '90',
+        });
+
+        // 2. Local usage probe (model: null) with overrides routes directly to
+        // startAntigravity instead of triggering startDartCore in startAntigravitySession.
+        await KernelRegistry.startAntigravityKernelSession(
+          const ClaudeLaunch(cwd: '/local/repo', persist: false),
+          startAcp: (l) => record('acp', l),
+          startDirect: (l) => record('direct', l),
+          startDefault: (l) => record('default', l),
+        );
+        expect(calls.last.route, 'direct');
+        expect(calls.last.launch.env, {
+          'AGY_CLI_MODEL_API_MAX_RETRIES': '6',
+          'AGY_CLI_BACKGROUND_TASK_IDLE_NUDGE_SECONDS': '90',
+        });
+
+        // 3. Experimental ACP switch routes both Antigravity models and usage
+        // probes to startAntigravityAcpSession with AGY_CLI_* env overrides.
+        KernelSettings.antigravityUseAcp = () => true;
+        await KernelRegistry.startAntigravityKernelSession(
+          const ClaudeLaunch(cwd: '/local/repo', model: 'gemini-4-neon'),
+          startAcp: (l) => record('acp', l),
+          startDirect: (l) => record('direct', l),
+          startDefault: (l) => record('default', l),
+        );
+        expect(calls.last.route, 'acp');
+        expect(calls.last.launch.env, {
+          'AGY_CLI_MODEL_API_MAX_RETRIES': '6',
+          'AGY_CLI_BACKGROUND_TASK_IDLE_NUDGE_SECONDS': '90',
+        });
+
+        // 4. External provider launch, CodeBuddy model, and remote SSH keep
+        // default routing without ACP or injected overrides.
+        await KernelRegistry.startAntigravityKernelSession(
+          const ClaudeLaunch(
+            cwd: '/local/repo',
+            model: 'deepseek-chat',
+            env: {'ANTHROPIC_BASE_URL': 'https://api.example.com'},
+          ),
+          startAcp: (l) => record('acp', l),
+          startDirect: (l) => record('direct', l),
+          startDefault: (l) => record('default', l),
+        );
+        expect(calls.last.route, 'default');
+        expect(calls.last.launch.env, {
+          'ANTHROPIC_BASE_URL': 'https://api.example.com',
+        });
+
+        await KernelRegistry.startAntigravityKernelSession(
+          const ClaudeLaunch(
+            cwd: '/local/repo',
+            model: '@codebuddy-cli/glm-5.0',
+          ),
+          startAcp: (l) => record('acp', l),
+          startDirect: (l) => record('direct', l),
+          startDefault: (l) => record('default', l),
+        );
+        expect(calls.last.route, 'default');
+        expect(calls.last.launch.env, isNull);
+
+        await KernelRegistry.startAntigravityKernelSession(
+          const ClaudeLaunch(
+            cwd: 'ssh://devbox/repo',
+            model: 'gemini-4-neon',
+          ),
+          startAcp: (l) => record('acp', l),
+          startDirect: (l) => record('direct', l),
+          startDefault: (l) => record('default', l),
+        );
+        expect(calls.last.route, 'default');
+        expect(calls.last.launch.env, isNull);
+      },
+    );
   });
 }

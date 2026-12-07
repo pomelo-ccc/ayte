@@ -10378,7 +10378,7 @@
   "chatArchivedBanner": "This conversation is archived.",
   "chatRestoreFromArchive": "Restore from archive",
   "settingsSectionKernels": "Kernels",
-  "settingsKernelsKeywords": "kernel kernels cli startup path location prewarm keep alive antigravity codebuddy claude codex agy 内核 启动 位置 路径 预热 启动参数",
+  "settingsKernelsKeywords": "kernel kernels cli startup path location prewarm keep alive antigravity codebuddy claude codex agy acp update retry retries nudge duplicate 内核 启动 位置 路径 预热 启动参数 更新 重复 重试 唤醒",
   "kernelsSettingsDescription": "Manage startup policy, executable locations, data directories, and live runtime state for Ayte's 4 built-in kernels.",
   "kernelsStartupGroup": "Startup & Runtime",
   "kernelsBuiltInGroup": "Built-in Kernels",
@@ -10462,5 +10462,51 @@
   "kernelsExtraArgsDescription": "Additional CLI flags appended when starting this kernel subprocess (applied to newly launched sessions).",
   "kernelsExtraArgsHint": "e.g. --verbose",
   "kernelsManageAccountsButton": "Accounts…",
+  "kernelsUpdateButton": "Update CLI",
+  "kernelsUpdatingButton": "Updating…",
+  "kernelsUpdateUpToDate": "Antigravity CLI is up to date ({version}).",
+  "@kernelsUpdateUpToDate": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
+  },
+  "kernelsUpdateToVersion": "Updated Antigravity CLI: {from} → {to}.",
+  "@kernelsUpdateToVersion": {
+    "placeholders": {
+      "from": {
+        "type": "String"
+      },
+      "to": {
+        "type": "String"
+      }
+    }
+  },
+  "kernelsUpdateDone": "{name} CLI updated.",
+  "@kernelsUpdateDone": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "kernelsDuplicateBinariesNotice": "Duplicate or stale agy binaries found: {paths}",
+  "@kernelsDuplicateBinariesNotice": {
+    "placeholders": {
+      "paths": {
+        "type": "String"
+      }
+    }
+  },
+  "kernelsDuplicateShadowHint": "Some copies appear earlier in PATH; consider removing stale copies.",
+  "kernelsAcpBackendLabel": "Experimental ACP Backend (agy acp)",
+  "kernelsAcpBackendDescription": "Launch Antigravity sessions via experimental `agy acp --stdio` JSON-RPC transport instead of `stream-json` (takes effect on new sessions).",
+  "kernelsMaxApiRetriesLabel": "Model API Max Retries",
+  "kernelsMaxApiRetriesDescription": "Overrides `AGY_CLI_MODEL_API_MAX_RETRIES` for new Antigravity processes. Leave empty for the CLI default.",
+  "kernelsBgIdleNudgeLabel": "Background Task Idle Nudge (s)",
+  "kernelsBgIdleNudgeDescription": "Overrides `AGY_CLI_BACKGROUND_TASK_IDLE_NUDGE_SECONDS` before nudging idle background tasks. Leave empty for the CLI default.",
+  "kernelsCliDefaultHint": "CLI default",
+  "kernelsInvalidNonNegativeInt": "Enter a non-negative whole number, or leave empty for CLI default.",
   "composerManageKernels": "Manage Kernels…"
 }

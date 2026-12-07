@@ -14,6 +14,11 @@ abstract final class KernelSettings {
   static const keepAliveKey = 'kernels.keepAlive';
   static const prewarmKey = 'kernels.prewarmOnStartup';
   static const extraArgsKey = 'kernels.extraArgs';
+  static const antigravityUseAcpKey = 'kernels.antigravity.useAcp';
+  static const antigravityMaxApiRetriesKey =
+      'kernels.antigravity.maxApiRetries';
+  static const antigravityBgIdleNudgeSecondsKey =
+      'kernels.antigravity.bgIdleNudgeSeconds';
   static const defaultLastValue = 'last';
 
   /// Kernel IDs hidden from new-conversation selection. Historical sessions of
@@ -42,6 +47,35 @@ abstract final class KernelSettings {
   static List<String> extraArgsFor(String kernelId) =>
       splitCliArgs(rawExtraArgsFor(kernelId));
 
+  /// Whether Antigravity launches using experimental `agy acp --stdio`
+  /// instead of `stream-json`.
+  static bool Function() antigravityUseAcp = () => false;
+
+  /// Optional override for `AGY_CLI_MODEL_API_MAX_RETRIES`, or `null` to use
+  /// the `agy` CLI default.
+  static int? Function() antigravityMaxApiRetries = () => null;
+
+  /// Optional override for `AGY_CLI_BACKGROUND_TASK_IDLE_NUDGE_SECONDS`, or
+  /// `null` to use the `agy` CLI default.
+  static int? Function() antigravityBgIdleNudgeSeconds = () => null;
+
+  /// Returns configured Antigravity runtime resilience environment overrides
+  /// (`AGY_CLI_MODEL_API_MAX_RETRIES`,
+  /// `AGY_CLI_BACKGROUND_TASK_IDLE_NUDGE_SECONDS`), omitting defaults (`null`).
+  static Map<String, String> antigravityEnvOverrides({
+    int? maxApiRetries,
+    int? bgIdleNudgeSeconds,
+  }) {
+    final retries = maxApiRetries ?? antigravityMaxApiRetries();
+    final nudge = bgIdleNudgeSeconds ?? antigravityBgIdleNudgeSeconds();
+    return {
+      if (retries != null && retries >= 0)
+        'AGY_CLI_MODEL_API_MAX_RETRIES': '$retries',
+      if (nudge != null && nudge >= 0)
+        'AGY_CLI_BACKGROUND_TASK_IDLE_NUDGE_SECONDS': '$nudge',
+    };
+  }
+
   /// Notifies listeners when kernel settings in `settings.json` change.
   static Listenable? changes;
 
@@ -51,6 +85,12 @@ abstract final class KernelSettings {
   static Future<void> Function(bool value) savePrewarm = (_) async {};
   static Future<void> Function(String kernelId, String rawArgs) saveExtraArgs =
       (_, _) async {};
+  static Future<void> Function(bool value) saveAntigravityUseAcp =
+      (_) async {};
+  static Future<void> Function(int? value) saveAntigravityMaxApiRetries =
+      (_) async {};
+  static Future<void> Function(int? value) saveAntigravityBgIdleNudgeSeconds =
+      (_) async {};
 
   static Set<String> parseDisabled(Object? raw) {
     if (raw is! List) return const {};
@@ -85,6 +125,35 @@ abstract final class KernelSettings {
 
   static bool parseBool(Object? raw, {bool fallback = false}) =>
       raw is bool ? raw : fallback;
+
+  /// Parses an optional non-negative integer setting (accepting `int`, exact
+  /// integral `num`, or integer strings), returning `null` when absent,
+  /// malformed, or outside `[min, max]`.
+  static int? parseOptionalInt(Object? raw, {int min = 0, int? max}) {
+    final int? parsed;
+    switch (raw) {
+      case final int v:
+        parsed = v;
+      case final num v when v == v.toInt():
+        parsed = v.toInt();
+      case final String s:
+        final trimmed = s.trim();
+        parsed = trimmed.isEmpty ? null : int.tryParse(trimmed);
+      default:
+        parsed = null;
+    }
+    if (parsed == null || parsed < min || (max != null && parsed > max)) {
+      return null;
+    }
+    return parsed;
+  }
+
+  static int? toOptionalIntJson(int? value, {int min = 0, int? max}) {
+    if (value == null || value < min || (max != null && value > max)) {
+      return null;
+    }
+    return value;
+  }
 
   static Map<String, String> parseExtraArgsMap(Object? raw) {
     if (raw is! Map) return const {};

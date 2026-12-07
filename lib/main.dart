@@ -673,6 +673,31 @@ void followSettingsFiles(SettingsFiles files) {
       KernelSettings.toExtraArgsJson(next),
     );
   };
+  KernelSettings.antigravityUseAcp = () => KernelSettings.parseBool(
+    files.settings[KernelSettings.antigravityUseAcpKey],
+  );
+  KernelSettings.antigravityMaxApiRetries = () =>
+      KernelSettings.parseOptionalInt(
+        files.settings[KernelSettings.antigravityMaxApiRetriesKey],
+      );
+  KernelSettings.antigravityBgIdleNudgeSeconds = () =>
+      KernelSettings.parseOptionalInt(
+        files.settings[KernelSettings.antigravityBgIdleNudgeSecondsKey],
+      );
+  KernelSettings.saveAntigravityUseAcp = (value) => files.settings.update(
+    KernelSettings.antigravityUseAcpKey,
+    value ? true : null,
+  );
+  KernelSettings.saveAntigravityMaxApiRetries = (value) =>
+      files.settings.update(
+        KernelSettings.antigravityMaxApiRetriesKey,
+        KernelSettings.toOptionalIntJson(value),
+      );
+  KernelSettings.saveAntigravityBgIdleNudgeSeconds = (value) =>
+      files.settings.update(
+        KernelSettings.antigravityBgIdleNudgeSecondsKey,
+        KernelSettings.toOptionalIntJson(value),
+      );
   // Settings → Models: the upstreams, kept in settings.json.
   ModelProviders.current = ModelProviders.settings(files.settings);
   // The upstream that follows magpie: its models got again as it starts,

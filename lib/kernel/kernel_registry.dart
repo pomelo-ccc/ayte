@@ -1,15 +1,24 @@
 import 'package:flutter/material.dart';
 
 import 'agent_kernel.dart';
+import 'antigravity/antigravity_acp_transport.dart'
+    show startAntigravityAcpSession;
 import 'antigravity/antigravity_catalog.dart';
 import 'antigravity/antigravity_cli.dart' show antigravityBuiltinProviderId;
+import 'antigravity/antigravity_transport.dart'
+    show isAntigravityLaunch, startAntigravity;
 import 'claude_code/claude_code_kernel.dart';
+import 'claude_code/claude_code_transport.dart'
+    show ClaudeCodeTransport, ClaudeLaunch, ClaudeTransportFactory;
 import 'codebuddy/codebuddy_catalog.dart';
 import 'codebuddy/codebuddy_cli.dart' show codebuddyBuiltinProviderId;
+import 'codebuddy/codebuddy_transport.dart' show isCodeBuddyLaunch;
 import 'codex/codex_catalog.dart';
 import 'codex/codex_kernel.dart';
 import 'codex/codex_process_transport.dart';
+import 'kernel_settings.dart';
 import '../remote/remote_claude.dart';
+import '../remote/remote_location.dart';
 
 /// Native kernel ids offered directly in Ayte.
 const claudeCodeKernelId = 'claude-code';
@@ -19,6 +28,83 @@ const codexKernelId = 'codex';
 /// Antigravity (`agy`), CodeBuddy (`codebuddy`), Claude Code (`claude`),
 /// and Codex (`codex`).
 abstract final class KernelRegistry {
+  static const Set<String> _antigravityOverrideEnvKeys = {
+    'AGY_CLI_MODEL_API_MAX_RETRIES',
+    'AGY_CLI_BACKGROUND_TASK_IDLE_NUDGE_SECONDS',
+  };
+
+  static bool _isExternalProviderLaunch(ClaudeLaunch launch) {
+    final env = launch.env;
+    if (env == null || isAntigravityLaunch(launch)) return false;
+    return env.keys.any((k) => !_antigravityOverrideEnvKeys.contains(k));
+  }
+
+  static ClaudeLaunch _withAntigravityEnv(
+    ClaudeLaunch launch,
+    Map<String, String> overrides,
+  ) {
+    if (overrides.isEmpty) return launch;
+    return ClaudeLaunch(
+      cwd: launch.cwd,
+      resume: launch.resume,
+      model: launch.model,
+      permissionMode: launch.permissionMode,
+      effort: launch.effort,
+      thinking: launch.thinking,
+      autocompact: launch.autocompact,
+      autoModeDuringPlan: launch.autoModeDuringPlan,
+      attribution: launch.attribution,
+      persist: launch.persist,
+      env: {...overrides, ...?launch.env},
+      settingsPath: launch.settingsPath,
+      directories: launch.directories,
+      folderInstructions: launch.folderInstructions,
+      readable: launch.readable,
+      instructions: launch.instructions,
+      ownPrompt: launch.ownPrompt,
+      models: launch.models,
+      sdkServers: launch.sdkServers,
+      tools: launch.tools,
+      userServers: launch.userServers,
+      allowed: launch.allowed,
+      switches: launch.switches,
+    );
+  }
+
+  /// Launches the Antigravity kernel, routing local `agy` sessions to
+  /// `agy acp --stdio` when `KernelSettings.antigravityUseAcp` is enabled and
+  /// injecting configured `AGY_CLI_*` resilience environment overrides while
+  /// keeping remote SSH, CodeBuddy, and custom upstream launches intact.
+  @visibleForTesting
+  static Future<ClaudeCodeTransport> startAntigravityKernelSession(
+    ClaudeLaunch launch, {
+    bool? useAcp,
+    Map<String, String>? envOverrides,
+    ClaudeTransportFactory startAcp = startAntigravityAcpSession,
+    ClaudeTransportFactory startDirect = startAntigravity,
+    ClaudeTransportFactory startDefault = startAntigravitySession,
+  }) {
+    final isRemote = RemoteLocation.hostOf(launch.cwd) != null;
+    if (isRemote ||
+        isCodeBuddyLaunch(launch) ||
+        _isExternalProviderLaunch(launch)) {
+      return startDefault(launch);
+    }
+    final overrides = envOverrides ?? KernelSettings.antigravityEnvOverrides();
+    final effective = _withAntigravityEnv(launch, overrides);
+    if (useAcp ?? KernelSettings.antigravityUseAcp()) {
+      return startAcp(effective);
+    }
+    // `startAntigravitySession` treats any non-Antigravity launch with
+    // `launch.env != null` as a custom provider (`startDartCore`). Route local
+    // default/usage-probe launches carrying only `AGY_CLI_*` overrides directly
+    // to `startAntigravity` so they stay on `agy`.
+    if (effective.env != null && !isAntigravityLaunch(effective)) {
+      return startDirect(effective);
+    }
+    return startDefault(effective);
+  }
+
   static final KernelDescriptor antigravity = KernelDescriptor(
     id: antigravityBuiltinProviderId,
     label: 'Antigravity',
@@ -27,7 +113,7 @@ abstract final class KernelRegistry {
     create: (context) => ClaudeCodeKernel(
       antigravity,
       context,
-      start: startAntigravitySession,
+      start: startAntigravityKernelSession,
       readHistory: readClaudeHistory,
       readHistoryPage: readClaudeHistoryPage,
       readGoal: readClaudeGoal,

@@ -89,8 +89,7 @@ const List<Map<String, Object?>> antigravityBuiltinCommands = [
   },
   {
     'name': 'agy-customizations',
-    'description':
-        'Create, fix, or explain Antigravity rules, skills, plugins, hooks, and MCP servers',
+    'description': 'Create, fix, or explain Antigravity rules, skills, plugins, hooks, and MCP servers',
     'argumentHint': '[request]',
     'builtin': true,
     'category': 'builtin',
@@ -103,14 +102,35 @@ const List<Map<String, Object?>> antigravityBuiltinCommands = [
     'builtin': true,
     'category': 'builtin',
   },
+  {
+    'name': 'run-workflow',
+    'description':
+        'Write and run a Python workflow script orchestrating multiple agents',
+    'argumentHint': '<workflow>',
+    'builtin': true,
+    'category': 'builtin',
+  },
 ];
 
+/// Names in [antigravityBuiltinCommands] backed by `SKILL.md` files under
+/// `builtin/skills/` rather than hardcoded CLI system commands, so project,
+/// user, and plugin customizations can override them and `disable-slash-command`
+/// / `disabledSkills` can hide them.
+const Set<String> _antigravityBuiltinSkillNames = {
+  'swarm',
+  'agy-customizations',
+  'antigravity-guide',
+  'run-workflow',
+};
+
 /// Discovers Antigravity (`agy`) slash commands, workflows, and skills for
-/// [cwd] and [home], respecting disabled plugins in `~/.gemini/config/config.json`
-/// and [disabledSkills].
+/// [cwd] and [home], respecting disabled plugins in `~/.gemini/config/config.json`,
+/// [disabledSkills], and `disable-slash-command: true` in Markdown frontmatter.
 ///
-/// Order & precedence:
-/// 1. Built-in `agy` slash commands (`category: 'builtin'`)
+/// Precedence (highest to lowest on name collisions):
+/// 1. Built-in `agy` system slash commands (`compact`, `clear`, `plan`, `goal`,
+///    `teamwork`, `boost`, `grill-me`, `schedule`, `browser`, `learn`,
+///    `category: 'builtin'`)
 /// 2. Project commands / workflows / skills under `.agents/` (and `.agent/`),
 ///    walking up from [cwd] to the Git repository root (`category: 'project'`)
 /// 3. User global commands / workflows / skills under `~/.gemini/config/`,
@@ -119,10 +139,17 @@ const List<Map<String, Object?>> antigravityBuiltinCommands = [
 ///    matching `agy` v1.5.16+, `category: 'user'`)
 /// 4. Enabled installed plugin commands / workflows / skills under
 ///    `~/.gemini/config/plugins/` (`category: 'plugin'`)
+/// 5. Built-in `agy` skills under `<geminiCliRoot>/builtin/skills/` and
+///    `<geminiCliRoot>/builtin/contrib/skills/` (defaulting to
+///    `~/.gemini/antigravity-cli`), plus static built-in skill fallbacks from
+///    [antigravityBuiltinCommands] (`category: 'builtin'`)
+///
+/// Output entries are grouped in `builtin`, `project`, `user`, `plugin` order.
 Future<List<Map<String, Object?>>> discoverAntigravityCommands({
   required String cwd,
   required String home,
   Set<String> disabledSkills = const {},
+  String? geminiCliRoot,
 }) async {
   final normalizedDisabled = <String>{
     for (final raw in disabledSkills)
@@ -130,24 +157,15 @@ Future<List<Map<String, Object?>>> discoverAntigravityCommands({
         cleaned,
   };
 
-  final seen = <String>{};
-  final result = <Map<String, Object?>>[];
-
-  void addIfNew(Map<String, Object?> entry) {
-    final name = (entry['name'] as String? ?? '').trim();
-    if (name.isEmpty) return;
-    if (seen.add(name.toLowerCase())) {
-      result.add(entry);
-    }
-  }
-
-  for (final builtin in antigravityBuiltinCommands) {
-    addIfNew(builtin);
-  }
+  final claimed = <String>{
+    for (final builtin in antigravityBuiltinCommands)
+      if (builtin['name'] case final String name
+          when !_antigravityBuiltinSkillNames.contains(name.toLowerCase()))
+        name.toLowerCase(),
+  };
 
   // 1. Project-level (.agents / .agent from cwd up to git root).
   final projectEntries = <Map<String, Object?>>[];
-  final projectSeen = <String>{};
   if (cwd.trim().isNotEmpty) {
     for (final dir in _projectRoots(cwd)) {
       for (final folder in const ['.agents', '.agent']) {
@@ -156,114 +174,201 @@ Future<List<Map<String, Object?>>> discoverAntigravityCommands({
           p.join(base, 'commands'),
           category: 'project',
           into: projectEntries,
-          seen: projectSeen,
+          seen: claimed,
         );
         await _collectMarkdownCommands(
           p.join(base, 'workflows'),
           category: 'project',
           into: projectEntries,
-          seen: projectSeen,
+          seen: claimed,
         );
         await _collectSkills(
           p.join(base, 'skills'),
           category: 'project',
           disabledSkills: normalizedDisabled,
           into: projectEntries,
-          seen: projectSeen,
+          seen: claimed,
         );
       }
     }
   }
   _sortByName(projectEntries);
-  for (final entry in projectEntries) {
-    addIfNew(entry);
-  }
 
-  if (home.trim().isEmpty) return result;
-  final configDir = p.join(home, '.gemini', 'config');
-
-  // 2. User global commands, global workflows & skills.
+  final trimmedHome = home.trim();
   final userEntries = <Map<String, Object?>>[];
-  final userSeen = <String>{};
-  await _collectMarkdownCommands(
-    p.join(configDir, 'commands'),
-    category: 'user',
-    into: userEntries,
-    seen: userSeen,
-  );
-  await _collectMarkdownCommands(
-    p.join(home, '.gemini', 'antigravity', 'global_workflows'),
-    category: 'user',
-    into: userEntries,
-    seen: userSeen,
-  );
-  await _collectSkills(
-    p.join(configDir, 'skills'),
-    category: 'user',
-    disabledSkills: normalizedDisabled,
-    into: userEntries,
-    seen: userSeen,
-  );
-  // agy v1.5.16+: cross-tool user-global Agent Skills in `~/.agents/skills`,
-  // with `~/.gemini/config/skills` taking precedence on name collisions.
-  await _collectSkills(
-    p.join(home, '.agents', 'skills'),
-    category: 'user',
-    disabledSkills: normalizedDisabled,
-    into: userEntries,
-    seen: userSeen,
-  );
-  _sortByName(userEntries);
-  for (final entry in userEntries) {
-    addIfNew(entry);
-  }
-
-  // 3. Installed & enabled plugins under ~/.gemini/config/plugins/<plugin>/.
-  final disabledPlugins = await _readDisabledPlugins(
-    p.join(configDir, 'config.json'),
-  );
   final pluginEntries = <Map<String, Object?>>[];
-  final pluginSeen = <String>{};
-  for (final pluginDir in await _subfolders(p.join(configDir, 'plugins'))) {
-    final dirName = p.basename(pluginDir);
-    final manifestName = await _readPluginName(
-      p.join(pluginDir, 'plugin.json'),
-      fallback: dirName,
-    );
-    if (disabledPlugins.contains(dirName) ||
-        disabledPlugins.contains(manifestName)) {
-      continue;
-    }
+
+  if (trimmedHome.isNotEmpty) {
+    final configDir = p.join(trimmedHome, '.gemini', 'config');
+
+    // 2. User global commands, global workflows & skills.
     await _collectMarkdownCommands(
-      p.join(pluginDir, 'commands'),
-      category: 'plugin',
-      source: manifestName,
-      into: pluginEntries,
-      seen: pluginSeen,
+      p.join(configDir, 'commands'),
+      category: 'user',
+      into: userEntries,
+      seen: claimed,
     );
     await _collectMarkdownCommands(
-      p.join(pluginDir, 'workflows'),
-      category: 'plugin',
-      source: manifestName,
-      into: pluginEntries,
-      seen: pluginSeen,
+      p.join(trimmedHome, '.gemini', 'antigravity', 'global_workflows'),
+      category: 'user',
+      into: userEntries,
+      seen: claimed,
     );
     await _collectSkills(
-      p.join(pluginDir, 'skills'),
-      category: 'plugin',
-      source: manifestName,
-      pluginDirName: dirName,
+      p.join(configDir, 'skills'),
+      category: 'user',
       disabledSkills: normalizedDisabled,
-      into: pluginEntries,
-      seen: pluginSeen,
+      into: userEntries,
+      seen: claimed,
     );
-  }
-  _sortByName(pluginEntries);
-  for (final entry in pluginEntries) {
-    addIfNew(entry);
+    // agy v1.5.16+: cross-tool user-global Agent Skills in `~/.agents/skills`,
+    // with `~/.gemini/config/skills` taking precedence on name collisions.
+    await _collectSkills(
+      p.join(trimmedHome, '.agents', 'skills'),
+      category: 'user',
+      disabledSkills: normalizedDisabled,
+      into: userEntries,
+      seen: claimed,
+    );
+    _sortByName(userEntries);
+
+    // 3. Installed & enabled plugins under ~/.gemini/config/plugins/<plugin>/.
+    final disabledPlugins = await _readDisabledPlugins(
+      p.join(configDir, 'config.json'),
+    );
+    for (final pluginDir in await _subfolders(p.join(configDir, 'plugins'))) {
+      final dirName = p.basename(pluginDir);
+      final manifestName = await _readPluginName(
+        p.join(pluginDir, 'plugin.json'),
+        fallback: dirName,
+      );
+      if (disabledPlugins.contains(dirName) ||
+          disabledPlugins.contains(manifestName)) {
+        continue;
+      }
+      await _collectMarkdownCommands(
+        p.join(pluginDir, 'commands'),
+        category: 'plugin',
+        source: manifestName,
+        into: pluginEntries,
+        seen: claimed,
+      );
+      await _collectMarkdownCommands(
+        p.join(pluginDir, 'workflows'),
+        category: 'plugin',
+        source: manifestName,
+        into: pluginEntries,
+        seen: claimed,
+      );
+      await _collectSkills(
+        p.join(pluginDir, 'skills'),
+        category: 'plugin',
+        source: manifestName,
+        pluginDirName: dirName,
+        disabledSkills: normalizedDisabled,
+        into: pluginEntries,
+        seen: claimed,
+      );
+    }
+    _sortByName(pluginEntries);
   }
 
+  // 4. Built-in agy skills under <geminiCliRoot>/builtin/{skills,contrib/skills}.
+  final resolvedCliRoot = switch (geminiCliRoot?.trim()) {
+    final String custom when custom.isNotEmpty => custom,
+    _ =>
+      trimmedHome.isNotEmpty
+          ? p.join(trimmedHome, '.gemini', 'antigravity-cli')
+          : '',
+  };
+  final builtinSkillEntries = <Map<String, Object?>>[];
+  if (resolvedCliRoot.isNotEmpty) {
+    final builtinRoot = p.join(resolvedCliRoot, 'builtin');
+    await _collectSkills(
+      p.join(builtinRoot, 'skills'),
+      category: 'builtin',
+      builtin: true,
+      disabledSkills: normalizedDisabled,
+      into: builtinSkillEntries,
+      seen: claimed,
+    );
+    await _collectSkills(
+      p.join(builtinRoot, 'contrib', 'skills'),
+      category: 'builtin',
+      builtin: true,
+      disabledSkills: normalizedDisabled,
+      into: builtinSkillEntries,
+      seen: claimed,
+    );
+    _sortByName(builtinSkillEntries);
+  }
+
+  final builtinDiskByName = <String, Map<String, Object?>>{
+    for (final entry in builtinSkillEntries)
+      if (entry['name'] case final String name) name.toLowerCase(): entry,
+  };
+  final emittedBuiltinKeys = <String>{};
+  final result = <Map<String, Object?>>[];
+
+  for (final builtin in antigravityBuiltinCommands) {
+    final name = (builtin['name'] as String? ?? '').trim();
+    if (name.isEmpty) continue;
+    final key = name.toLowerCase();
+    if (!_antigravityBuiltinSkillNames.contains(key)) {
+      result.add(builtin);
+      continue;
+    }
+    if (builtinDiskByName[key] case final diskEntry?) {
+      result.add(_mergeBuiltinSkillFallback(diskEntry, fallback: builtin));
+      emittedBuiltinKeys.add(key);
+      continue;
+    }
+    if (claimed.contains(key) ||
+        _isDisabledSkill(
+          name,
+          folderName: name,
+          disabledSkills: normalizedDisabled,
+        )) {
+      continue;
+    }
+    result.add(builtin);
+    emittedBuiltinKeys.add(key);
+  }
+
+  for (final entry in builtinSkillEntries) {
+    final key = '${entry['name'] ?? ''}'.toLowerCase();
+    if (emittedBuiltinKeys.add(key)) {
+      result.add(entry);
+    }
+  }
+
+  result
+    ..addAll(projectEntries)
+    ..addAll(userEntries)
+    ..addAll(pluginEntries);
+
   return result;
+}
+
+Map<String, Object?> _mergeBuiltinSkillFallback(
+  Map<String, Object?> diskEntry, {
+  required Map<String, Object?> fallback,
+}) {
+  final diskDesc = '${diskEntry['description'] ?? ''}'.trim();
+  final diskHint = '${diskEntry['argumentHint'] ?? ''}'.trim();
+  final fallbackDesc = '${fallback['description'] ?? ''}'.trim();
+  final fallbackHint = '${fallback['argumentHint'] ?? ''}'.trim();
+  if ((diskDesc.isNotEmpty || fallbackDesc.isEmpty) &&
+      (diskHint.isNotEmpty || fallbackHint.isEmpty)) {
+    return diskEntry;
+  }
+  return {
+    ...diskEntry,
+    if (diskDesc.isEmpty && fallbackDesc.isNotEmpty)
+      'description': fallbackDesc,
+    if (diskHint.isEmpty && fallbackHint.isNotEmpty)
+      'argumentHint': fallbackHint,
+  };
 }
 
 /// Walks from [cwd] up to the nearest Git repository root (capped so a folder
@@ -334,6 +439,7 @@ Future<String> _readPluginName(
 Future<void> _collectSkills(
   String root, {
   required String category,
+  bool builtin = false,
   String? source,
   String? pluginDirName,
   required Set<String> disabledSkills,
@@ -352,25 +458,24 @@ Future<void> _collectSkills(
     if (_isDisabledSkill(
       name,
       folderName: folderName,
-      source: source,
-      pluginDirName: pluginDirName,
+      source: builtin ? null : source,
+      pluginDirName: builtin ? null : pluginDirName,
       disabledSkills: disabledSkills,
     )) {
       continue;
     }
     if (!seen.add(name.toLowerCase())) continue;
-    final description = _cleanDescription(describeMarkdown(text));
-    final argumentHint =
-        (frontMatter['argument-hint'] ?? frontMatter['argumentHint'] ?? '')
-            .trim();
-    into.add({
-      'name': name,
-      'description': description,
-      if (argumentHint.isNotEmpty) 'argumentHint': argumentHint,
-      'builtin': false,
-      'category': category,
-      if (source != null && source.isNotEmpty) 'source': source,
-    });
+    if (_isSlashCommandDisabled(frontMatter)) continue;
+    into.add(
+      _buildCommandEntry(
+        name: name,
+        text: text,
+        frontMatter: frontMatter,
+        category: category,
+        builtin: builtin,
+        source: source,
+      ),
+    );
   }
 }
 
@@ -400,22 +505,70 @@ Future<void> _collectMarkdownCommands(
       final frontMatter = parseFrontMatter(text);
       final name = _cleanCommandName(base);
       if (name.isEmpty || !seen.add(name.toLowerCase())) continue;
-      final description = _cleanDescription(describeMarkdown(text));
-      final argumentHint =
-          (frontMatter['argument-hint'] ?? frontMatter['argumentHint'] ?? '')
-              .trim();
-      into.add({
-        'name': name,
-        'description': description,
-        if (argumentHint.isNotEmpty) 'argumentHint': argumentHint,
-        'builtin': false,
-        'category': category,
-        if (source != null && source.isNotEmpty) 'source': source,
-      });
+      if (_isSlashCommandDisabled(frontMatter)) continue;
+      into.add(
+        _buildCommandEntry(
+          name: name,
+          text: text,
+          frontMatter: frontMatter,
+          category: category,
+          source: source,
+        ),
+      );
     }
   }
 
   await walk(root, 0);
+}
+
+Map<String, Object?> _buildCommandEntry({
+  required String name,
+  required String text,
+  required Map<String, String> frontMatter,
+  required String category,
+  bool builtin = false,
+  String? source,
+}) {
+  final description = _cleanDescription(describeMarkdown(text));
+  final argumentHint =
+      (frontMatter['argument-hint'] ?? frontMatter['argumentHint'] ?? '')
+          .trim();
+  return {
+    'name': name,
+    'description': description,
+    if (argumentHint.isNotEmpty) 'argumentHint': argumentHint,
+    'builtin': builtin,
+    'category': category,
+    if (source != null && source.isNotEmpty) 'source': source,
+  };
+}
+
+/// Whether frontmatter declares `disable-slash-command: true`
+/// (case-insensitive), excluding the entry from `/` discovery while keeping
+/// `disable-model-invocation: true` skills user-invokable.
+bool _isSlashCommandDisabled(Map<String, String> frontMatter) {
+  for (final MapEntry(:key, :value) in frontMatter.entries) {
+    final normalizedKey = key.trim().toLowerCase().replaceAll('_', '-');
+    if (normalizedKey != 'disable-slash-command' &&
+        normalizedKey != 'disableslashcommand') {
+      continue;
+    }
+    var normalizedValue = value.trim();
+    final commentIdx = normalizedValue.indexOf('#');
+    if (commentIdx >= 0) {
+      normalizedValue = normalizedValue.substring(0, commentIdx).trim();
+    }
+    if (normalizedValue.length >= 2) {
+      final quote = normalizedValue[0];
+      if ((quote == '"' || quote == "'") && normalizedValue.endsWith(quote)) {
+        normalizedValue = normalizedValue
+            .substring(1, normalizedValue.length - 1)
+            .trim();
+      }
+    }
+    if (normalizedValue.toLowerCase() == 'true') return true;
+  }
+  return false;
 }
 
 bool _isDisabledSkill(
@@ -437,7 +590,8 @@ bool _isDisabledSkill(
   for (final rawPlugin in [?source, ?pluginDirName]) {
     final plugin = _cleanCommandName(rawPlugin);
     if (plugin.isEmpty) continue;
-    if ((cleanName.isNotEmpty && disabledSkills.contains('$plugin:$cleanName')) ||
+    if ((cleanName.isNotEmpty &&
+            disabledSkills.contains('$plugin:$cleanName')) ||
         (cleanFolder.isNotEmpty &&
             disabledSkills.contains('$plugin:$cleanFolder'))) {
       return true;
@@ -495,6 +649,7 @@ Future<List<({String path, bool directory})>> _listEntries(String dir) async {
         }
       }
     }
+    entries.sort((a, b) => a.path.compareTo(b.path));
     return entries;
   } on Object {
     return const [];

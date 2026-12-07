@@ -13564,7 +13564,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get settingsKernelsKeywords =>
-      'kernel kernels cli startup path location prewarm keep alive antigravity codebuddy claude codex agy 内核 启动 位置 路径 预热 启动参数 进程';
+      'kernel kernels cli startup path location prewarm keep alive antigravity codebuddy claude codex agy acp update retry retries nudge duplicate 内核 启动 位置 路径 预热 启动参数 进程 更新 重复 旧版本 重试 唤醒';
 
   @override
   String get kernelsSettingsDescription =>
@@ -13696,6 +13696,62 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get kernelsManageAccountsButton => '管理账号…';
+
+  @override
+  String get kernelsUpdateButton => '更新 CLI';
+
+  @override
+  String get kernelsUpdatingButton => '正在更新…';
+
+  @override
+  String kernelsUpdateUpToDate(String version) {
+    return 'Antigravity CLI 已是最新版本（$version）。';
+  }
+
+  @override
+  String kernelsUpdateToVersion(String from, String to) {
+    return 'Antigravity CLI 已更新：$from → $to。';
+  }
+
+  @override
+  String kernelsUpdateDone(String name) {
+    return '$name CLI 更新完成。';
+  }
+
+  @override
+  String kernelsDuplicateBinariesNotice(String paths) {
+    return '检测到重复或旧版 agy 可执行文件：$paths';
+  }
+
+  @override
+  String get kernelsDuplicateShadowHint => '部分副本在 PATH 中优先级更高，建议清理旧版副本以免命令行冲突。';
+
+  @override
+  String get kernelsAcpBackendLabel => '实验性 ACP 后端（agy acp）';
+
+  @override
+  String get kernelsAcpBackendDescription =>
+      '使用实验性 `agy acp --stdio` JSON-RPC 传输代替 `stream-json` 启动 Antigravity 会话（对新启动会话生效）。';
+
+  @override
+  String get kernelsMaxApiRetriesLabel => '模型 API 最大重试次数';
+
+  @override
+  String get kernelsMaxApiRetriesDescription =>
+      '为新启动的 Antigravity 进程设置 `AGY_CLI_MODEL_API_MAX_RETRIES`；留空则使用 CLI 默认值。';
+
+  @override
+  String get kernelsBgIdleNudgeLabel => '后台任务空闲唤醒阈值（秒）';
+
+  @override
+  String get kernelsBgIdleNudgeDescription =>
+      '为新启动的 Antigravity 进程设置 `AGY_CLI_BACKGROUND_TASK_IDLE_NUDGE_SECONDS`；留空则使用 CLI 默认值。';
+
+  @override
+  String get kernelsCliDefaultHint => 'CLI 默认';
+
+  @override
+  String get kernelsInvalidNonNegativeInt => '请输入非负整数，或留空恢复 CLI 默认值。';
 
   @override
   String get composerManageKernels => '管理内核…';

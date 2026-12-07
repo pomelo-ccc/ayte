@@ -17,7 +17,8 @@ import '../../customize/mcp_probe_io.dart' show probeMcpServer;
 import '../../ide/ide_fuzzy.dart' show ideFuzzyMatch;
 import '../../network/network_proxy_io.dart';
 import '../../platform/data_dir.dart';
-import '../claude_code/claude_code_translator.dart' show ClaudeTranslator;
+import '../claude_code/claude_code_translator.dart'
+    show ClaudeTranslator, questionAnswers;
 import '../claude_code/claude_code_transport.dart';
 import '../claude_code/claude_sdk_tools.dart';
 import '../claude_code/sdk_mcp_http_bridge.dart';
@@ -136,17 +137,86 @@ class AntigravityTransport implements ClaudeCodeTransport {
 
   static final Set<AntigravityTransport> _live = {};
   static final Set<Future<void>> _pendingStops = {};
+  static final Map<
+    String,
+    ({
+      int Function() activeCount,
+      Future<void> Function() stopAll,
+      void Function()? onAccountSwitched,
+    })
+  >
+  _peerRuntimes = {};
   static int _transportSeq = 0;
-  static bool _runtimeRegistered = false;
+
+  static int _compositeActiveCount() {
+    var total = _live.where((t) => t._process != null).length;
+    for (final peer in [..._peerRuntimes.values]) {
+      total += peer.activeCount();
+    }
+    return total;
+  }
+
+  static Future<void> _handleActiveAccountSwitched(
+    AntigravityAccount _,
+  ) async {
+    for (final transport in [..._live]) {
+      transport._needsAccountRespawn = true;
+      if (transport._activeTurn == null) {
+        await transport._stopProcess(notifyActiveTurn: false);
+      }
+    }
+    for (final peer in [..._peerRuntimes.values]) {
+      final cb = peer.onAccountSwitched;
+      if (cb == null) continue;
+      if (cb is Future<void> Function()) {
+        await cb();
+      } else {
+        cb();
+      }
+    }
+  }
+
+  /// Registers a peer Antigravity runtime (such as ACP) into the composite
+  /// [KernelRuntime] entry for [antigravityBuiltinProviderId] and the shared
+  /// [AntigravityAccounts.onActiveAccountSwitched] hook so neither backend
+  /// clobbers the other when users switch modes mid-session.
+  ///
+  /// The peer's [stopAll] must stop only its own live transports (never call
+  /// [AntigravityTransport.stopAll]) to avoid recursive shutdown.
+  static void registerPeerRuntime({
+    required String id,
+    required int Function() activeCount,
+    required Future<void> Function() stopAll,
+    void Function()? onAccountSwitched,
+  }) {
+    _peerRuntimes[id] = (
+      activeCount: activeCount,
+      stopAll: stopAll,
+      onAccountSwitched: onAccountSwitched,
+    );
+    _registerRuntimeHandler();
+    _installAccountSwitchHook();
+  }
+
+  /// Unregisters a test peer runtime added via [registerPeerRuntime].
+  @visibleForTesting
+  static void unregisterPeerRuntimeForTesting(String id) {
+    _peerRuntimes.remove(id);
+  }
 
   static void _registerRuntimeHandler() {
-    if (_runtimeRegistered) return;
-    _runtimeRegistered = true;
     KernelRuntime.instance.register(
       antigravityBuiltinProviderId,
-      activeCount: () => _live.where((t) => t._process != null).length,
+      activeCount: _compositeActiveCount,
       stopAll: stopAll,
     );
+  }
+
+  static void _installAccountSwitchHook() {
+    final current = AntigravityAccounts.onActiveAccountSwitched;
+    if (current == null || current == _handleActiveAccountSwitched) {
+      AntigravityAccounts.onActiveAccountSwitched = _handleActiveAccountSwitched;
+    }
   }
 
   static Future<void> stopAll() async {
@@ -155,12 +225,15 @@ class AntigravityTransport implements ClaudeCodeTransport {
       transport.close();
     }
     final pendingStops = [..._pendingStops];
+    final peerStops = [..._peerRuntimes.values];
     final pending = <Future<void>>[
       for (final t in live)
         if (!t._exited.isCompleted)
           t.exited.timeout(const Duration(seconds: 5), onTimeout: () {}),
       for (final stop in pendingStops)
         stop.timeout(const Duration(seconds: 5), onTimeout: () {}),
+      for (final peer in peerStops)
+        peer.stopAll().timeout(const Duration(seconds: 5), onTimeout: () {}),
     ];
     if (pending.isNotEmpty) {
       await Future.wait(pending);
@@ -173,14 +246,8 @@ class AntigravityTransport implements ClaudeCodeTransport {
       throw ClaudeFolderGone(launch.cwd);
     }
     unawaited(AntigravityAccounts.instance.ensureInitialized());
-    AntigravityAccounts.onActiveAccountSwitched ??= (_) async {
-      for (final transport in [..._live]) {
-        transport._needsAccountRespawn = true;
-        if (transport._activeTurn == null) {
-          await transport._stopProcess(notifyActiveTurn: false);
-        }
-      }
-    };
+    _registerRuntimeHandler();
+    _installAccountSwitchHook();
     final cli = await LocalAntigravity.locate();
     final proxy = await NetworkProxy.instance.environment();
     return AntigravityTransport._(
@@ -1868,13 +1935,47 @@ class AntigravityTransport implements ClaudeCodeTransport {
   /// each model's usable context ceiling) and overrides `CheckpointConfig`'s
   /// auto-compaction threshold directly, while clearing any inherited override
   /// when using the model's default context window (`256K` / `128K`).
+  /// Env var overriding `agy`'s maximum model API retry attempts.
+  static const String envModelApiMaxRetries = 'AGY_CLI_MODEL_API_MAX_RETRIES';
+
+  /// Env var overriding idle seconds before `agy` nudges waiting background
+  /// tasks.
+  static const String envBackgroundTaskIdleNudgeSeconds =
+      'AGY_CLI_BACKGROUND_TASK_IDLE_NUDGE_SECONDS';
+
+  static String? _normalizeNonNegativeIntEnv(String value) {
+    final parsed = int.tryParse(value.trim());
+    if (parsed == null || parsed < 0) return null;
+    return '$parsed';
+  }
+
+  /// Builds the process environment passed to `agy`, applying optional runtime
+  /// overrides from [extraEnv] and deriving `AGY_CLI_AUTO_COMPACT_OVERRIDE`
+  /// from [model] and [maxContextTokens].
   static Map<String, String> buildProcessEnvironment({
     required Map<String, String> baseEnvironment,
     required String model,
     required int maxContextTokens,
+    Map<String, String>? extraEnv,
   }) {
-    final env = <String, String>{...baseEnvironment}
-      ..remove('AGY_CLI_AUTO_COMPACT_OVERRIDE');
+    final env = <String, String>{...baseEnvironment};
+    if (extraEnv != null) {
+      env.addAll(extraEnv);
+    }
+    for (final key in const [
+      envModelApiMaxRetries,
+      envBackgroundTaskIdleNudgeSeconds,
+    ]) {
+      final raw = env[key];
+      if (raw == null) continue;
+      final normalized = _normalizeNonNegativeIntEnv(raw);
+      if (normalized == null) {
+        env.remove(key);
+      } else {
+        env[key] = normalized;
+      }
+    }
+    env.remove('AGY_CLI_AUTO_COMPACT_OVERRIDE');
     final info = AntigravityModels.of(model);
     final defaultTokens = info?.defaultContext ?? 256000;
     if (maxContextTokens > 0 && maxContextTokens != defaultTokens) {
@@ -2258,6 +2359,7 @@ class AntigravityTransport implements ClaudeCodeTransport {
       baseEnvironment: environment,
       model: _model,
       maxContextTokens: _maxContextTokens,
+      extraEnv: launch.env,
     );
     final process = await Process.start(
       executable,
@@ -2931,17 +3033,66 @@ class AntigravityTransport implements ClaudeCodeTransport {
       final trimmed = value.trim();
       if (trimmed.isNotEmpty) {
         try {
-          return jsonDecode(trimmed);
+          return _decodeNestedContainers(jsonDecode(trimmed));
         } on FormatException {
           return value;
         }
       }
+      return value;
+    }
+    return _decodeNestedContainers(value);
+  }
+
+  static Object? _decodeNestedContainers(Object? value) {
+    if (value is List) {
+      return [
+        for (final item in value) _decodeJsonContainerString(item),
+      ];
+    }
+    if (value is Map) {
+      return <String, Object?>{
+        for (final MapEntry(:key, :value) in value.entries)
+          '$key': _decodeJsonContainerString(value),
+      };
     }
     return value;
   }
 
+  static Object? _decodeJsonContainerString(Object? value) {
+    if (value is String) {
+      final trimmed = value.trim();
+      if ((trimmed.startsWith('{') && trimmed.endsWith('}')) ||
+          (trimmed.startsWith('[') && trimmed.endsWith(']'))) {
+        try {
+          return _decodeNestedContainers(jsonDecode(trimmed));
+        } on FormatException {
+          return value;
+        }
+      }
+      return value;
+    }
+    return _decodeNestedContainers(value);
+  }
+
+  static const Set<String> _structuredJsonOutputTools = {
+    'swarm',
+    'post_message',
+    'read_board',
+    'swarm_wait',
+    'send_message',
+    'manage_subagents',
+    'define_subagent',
+    'schedule',
+    'ask_question',
+    'list_resources',
+    'read_resource',
+    'run_workflow',
+    'manage_inbox',
+  };
+
   /// Strips verbose `Created At:` / `Completed At:` headers from `agy` tool
-  /// outputs so tool cards in Ayte look clean.
+  /// outputs and formats structured JSON outputs from `agy 1.5.25` meta tools
+  /// into readable summaries without raw JSON noise.
   static String cleanToolOutput(String rawName, String output) {
     var cleaned = output.replaceAll('\r\n', '\n');
     cleaned = cleaned.replaceFirst(
@@ -2954,42 +3105,232 @@ class AntigravityTransport implements ClaudeCodeTransport {
         '',
       );
     }
-    return cleaned.trim();
+    final trimmed = cleaned.trim();
+    if (_structuredJsonOutputTools.contains(rawName) &&
+        ((trimmed.startsWith('{') && trimmed.endsWith('}')) ||
+            (trimmed.startsWith('[') && trimmed.endsWith(']')))) {
+      try {
+        final decoded = jsonDecode(trimmed);
+        final formatted = _formatCleanToolJson(rawName, decoded);
+        if (formatted.isNotEmpty) return formatted;
+      } on FormatException {
+        // Leave non-JSON text outputs untouched.
+      }
+    }
+    return trimmed;
   }
 
-  /// Normalizes MCP tool names from `agy` (`mcp_baocode_<tool>`,
-  /// `baocode:<tool>`, `baocode.<tool>`, `baocode/<tool>`, `baocode__<tool>`,
-  /// `mcp__baocode__<tool>`, or a bare registered [ClaudeSdkTools] name) to
-  /// canonical `mcp__baocode__<tool>` for [ClaudeTranslator] and [ClaudeSdkTools.called].
+  static String _formatCleanToolJson(String rawName, Object? decoded) {
+    switch (rawName) {
+      case 'read_board' || 'swarm_wait':
+        if (decoded is Map) {
+          final messages = decoded['messages'];
+          if (messages is List) {
+            if (messages.isEmpty) {
+              final head = decoded['head'];
+              return head != null
+                  ? 'No messages (head #$head).'
+                  : 'No messages.';
+            }
+            return [
+              for (final rawMsg in messages)
+                if (rawMsg is Map)
+                  '#${rawMsg['seq'] ?? '?'} @${rawMsg['agent'] ?? 'unknown'}: '
+                      '${'${rawMsg['text'] ?? ''}'.trim()}',
+            ].where((line) => line.isNotEmpty).join('\n');
+          }
+          final roster = decoded['members'] ?? decoded['roster'];
+          if (roster != null) return _formatReadableJsonValue(roster);
+        }
+      case 'post_message':
+        if (decoded is Map) {
+          final seq = decoded['seq'];
+          final status = decoded['status'];
+          final channel = decoded['channel'];
+          if (status == 'posted' && seq != null) {
+            return channel != null && '$channel'.isNotEmpty
+                ? 'Posted #$seq to #$channel'
+                : 'Posted #$seq';
+          }
+        }
+      case 'manage_subagents':
+        final list = switch (decoded) {
+          final List l => l,
+          final Map m =>
+            m['subagents'] ?? m['agents'] ?? m['peers'] ?? m['killed'],
+          _ => null,
+        };
+        if (list is List) {
+          if (list.isEmpty) return 'No subagents.';
+          return [
+            for (final item in list)
+              if (item is Map)
+                () {
+                  final id =
+                      item['conversation_id'] ??
+                      item['id'] ??
+                      item['name'] ??
+                      'subagent';
+                  final state = item['status'] ?? item['state'];
+                  final role = item['role'] ?? item['name'];
+                  final detail =
+                      state != null ? ' ($state)' : (role != null ? ' ($role)' : '');
+                  return '- $id$detail';
+                }()
+              else
+                '- $item',
+          ].join('\n');
+        }
+      case 'list_resources':
+        final list = switch (decoded) {
+          final List l => l,
+          final Map m => m['resources'],
+          _ => null,
+        };
+        if (list is List) {
+          if (list.isEmpty) return 'No resources.';
+          return [
+            for (final item in list)
+              if (item is Map)
+                () {
+                  final uri = item['uri'] ?? item['Uri'] ?? item['name'] ?? '';
+                  final name = item['name'];
+                  final mime = item['mimeType'] ?? item['mime_type'];
+                  final desc = item['description'];
+                  final buf = StringBuffer('- $uri');
+                  if (name != null && '$name' != '$uri') buf.write(' ($name)');
+                  if (mime != null) buf.write(' [$mime]');
+                  if (desc != null && '$desc'.trim().isNotEmpty) {
+                    buf.write(' — ${'$desc'.trim()}');
+                  }
+                  return buf.toString();
+                }()
+              else
+                '- $item',
+          ].join('\n');
+        }
+      case 'read_resource':
+        if (decoded is Map && decoded['contents'] is List) {
+          final contents = decoded['contents'] as List;
+          final parts = <String>[];
+          for (final item in contents) {
+            if (item is! Map) continue;
+            final text = item['text'];
+            if (text is String && text.trim().isNotEmpty) {
+              parts.add(text.trim());
+            } else {
+              final mime = item['mimeType'] ?? 'binary';
+              final uri = item['uri'];
+              parts.add(uri != null ? '[$mime: $uri]' : '[$mime blob]');
+            }
+          }
+          if (parts.isNotEmpty) return parts.join('\n\n');
+        }
+      case 'ask_question':
+        if (decoded is Map) {
+          final rawAnswers = decoded['answers'] is Map
+              ? decoded['answers'] as Map
+              : decoded;
+          final pairs = [
+            for (final MapEntry(:key, :value) in rawAnswers.entries)
+              if (value != null && '$key'.trim().isNotEmpty)
+                '"${_escapeQuotedPair('$key')}"="${_escapeQuotedPair('$value')}"',
+          ];
+          if (pairs.isNotEmpty) return pairs.join(', ');
+        }
+      case 'swarm':
+        if (decoded is Map && decoded['members'] is Map) {
+          final members = decoded['members'] as Map;
+          if (members.isEmpty) return 'No swarm members.';
+          return [
+            for (final MapEntry(:key, :value) in members.entries)
+              if (value is Map)
+                '- @$key: ${value['state'] ?? 'unknown'}'
+                    '${value['model'] != null ? ' (${value['model']})' : ''}'
+              else
+                '- @$key: $value',
+          ].join('\n');
+        }
+    }
+    return _formatReadableJsonValue(decoded);
+  }
+
+  static String _escapeQuotedPair(String text) =>
+      text.replaceAll('\\', '\\\\').replaceAll('"', '\\"');
+
+  static String _formatReadableJsonValue(Object? value, {int indent = 0}) {
+    final prefix = '  ' * indent;
+    if (value == null || value is num || value is bool || value is String) {
+      return '$value';
+    }
+    if (value is List) {
+      if (value.isEmpty) return '(none)';
+      return [
+        for (final item in value)
+          if (item is Map || item is List)
+            '$prefix-\n${_formatReadableJsonValue(item, indent: indent + 1)}'
+          else
+            '$prefix- $item',
+      ].join('\n');
+    }
+    if (value is Map) {
+      if (value.isEmpty) return '(empty)';
+      final lines = <String>[];
+      for (final MapEntry(:key, :value) in value.entries) {
+        if (value == null) continue;
+        if (value is Map || value is List) {
+          lines.add('$prefix$key:');
+          lines.add(_formatReadableJsonValue(value, indent: indent + 1));
+        } else {
+          lines.add('$prefix$key: $value');
+        }
+      }
+      return lines.join('\n');
+    }
+    return '$value';
+  }
+
+  /// Normalizes MCP tool names from `agy` (`mcp_<server>_<tool>`,
+  /// `<server>:<tool>`, `<server>.<tool>`, `<server>/<tool>`, `<server>__<tool>`,
+  /// `mcp__<server>__<tool>`, or a bare registered [ClaudeSdkTools] name) to
+  /// canonical `mcp__<server>__<tool>` for [ClaudeTranslator] and
+  /// [ClaudeSdkTools.called].
   static String normalizeMcpToolName(
     String rawName, {
     String? serverName,
   }) {
     final trimmed = rawName.trim();
     if (trimmed.isEmpty) return trimmed;
-    const canonicalPrefix = 'mcp__${ClaudeSdkTools.server}__';
-    if (trimmed.startsWith(canonicalPrefix)) return trimmed;
+    if (trimmed.startsWith('mcp__')) return trimmed;
 
-    const agyEagerPrefix = 'mcp_${ClaudeSdkTools.server}_';
-    if (trimmed.startsWith(agyEagerPrefix)) {
-      final tool = trimmed.substring(agyEagerPrefix.length);
-      if (tool.isNotEmpty) return '$canonicalPrefix$tool';
-    }
-
-    for (final sep in const [':', '__', '.', '/']) {
-      final prefix = '${ClaudeSdkTools.server}$sep';
-      if (trimmed.startsWith(prefix)) {
-        final tool = trimmed.substring(prefix.length);
+    final cleanServer = serverName?.trim() ?? '';
+    final candidateServers = <String>[
+      ClaudeSdkTools.server,
+      if (cleanServer.isNotEmpty && cleanServer != ClaudeSdkTools.server)
+        cleanServer,
+    ];
+    for (final srv in candidateServers) {
+      final canonicalPrefix = 'mcp__${srv}__';
+      final eagerPrefix = 'mcp_${srv}_';
+      if (trimmed.startsWith(eagerPrefix)) {
+        final tool = trimmed.substring(eagerPrefix.length);
         if (tool.isNotEmpty) return '$canonicalPrefix$tool';
+      }
+      for (final sep in const [':', '__', '.', '/']) {
+        final prefix = '$srv$sep';
+        if (trimmed.startsWith(prefix)) {
+          final tool = trimmed.substring(prefix.length);
+          if (tool.isNotEmpty) return '$canonicalPrefix$tool';
+        }
       }
     }
 
-    if (serverName == ClaudeSdkTools.server && !trimmed.startsWith('mcp__')) {
-      return '$canonicalPrefix$trimmed';
+    if (cleanServer.isNotEmpty) {
+      return 'mcp__${cleanServer}__$trimmed';
     }
 
     if (ClaudeSdkTools.hasTool(trimmed)) {
-      return '$canonicalPrefix$trimmed';
+      return 'mcp__${ClaudeSdkTools.server}__$trimmed';
     }
     return trimmed;
   }
@@ -3054,17 +3395,11 @@ class AntigravityTransport implements ClaudeCodeTransport {
       }
 
       if (tool.isNotEmpty) {
-        if (srv == ClaudeSdkTools.server ||
-            (srv.isEmpty && ClaudeSdkTools.hasTool(tool))) {
-          return (
-            name: normalizeMcpToolName(tool, serverName: ClaudeSdkTools.server),
-            input: unwrappedArgs,
-            structuredResult: null,
-          );
-        }
-        final canonicalName = srv.isNotEmpty ? 'mcp__${srv}__$tool' : tool;
+        final resolvedServer = srv.isNotEmpty
+            ? srv
+            : (ClaudeSdkTools.hasTool(tool) ? ClaudeSdkTools.server : null);
         return (
-          name: canonicalName,
+          name: normalizeMcpToolName(tool, serverName: resolvedServer),
           input: unwrappedArgs,
           structuredResult: null,
         );
@@ -3107,34 +3442,68 @@ class AntigravityTransport implements ClaudeCodeTransport {
 
       case 'write_file' || 'write_to_file' || 'create_file':
         final filePath =
-            str('Path') ??
-            str('TargetFile') ??
-            str('FilePath') ??
-            str('path') ??
+            _mapStr(params, const ['Path', 'TargetFile', 'FilePath', 'file_path', 'path']) ??
             '';
         final content =
-            str('Content') ?? str('CodeContent') ?? str('content') ?? '';
+            _mapStr(
+              params,
+              const ['Content', 'CodeContent', 'content'],
+              allowPrimitive: true,
+            ) ??
+            '';
+        final rawAppend = params['Append'] ?? params['append'];
+        final isAppend = rawAppend == true ||
+            (rawAppend is String && rawAppend.trim().toLowerCase() == 'true');
         return (
           name: 'Write',
-          input: {'file_path': filePath, 'content': content},
+          input: {
+            'file_path': filePath,
+            'content': content,
+            if (isAppend) 'append': true,
+          },
           structuredResult: filePath.isNotEmpty && content.isNotEmpty
-              ? {
-                  'type': 'create',
-                  'filePath': filePath,
-                  'content': content,
-                }
+              ? isAppend
+                    ? {
+                        'type': 'update',
+                        'filePath': filePath,
+                        'content': content,
+                        'structuredPatch': [_buildHunk('', content)],
+                      }
+                    : {
+                        'type': 'create',
+                        'filePath': filePath,
+                        'content': content,
+                      }
               : null,
         );
 
       case 'edit_file' || 'replace_file_content':
         final filePath =
-            str('Path') ??
-            str('TargetFile') ??
-            str('FilePath') ??
-            str('path') ??
+            _mapStr(params, const ['Path', 'TargetFile', 'FilePath', 'file_path', 'path']) ??
             '';
-        final oldStr = str('Target') ?? str('TargetContent') ?? '';
-        final newStr = str('Replacement') ?? str('ReplacementContent') ?? '';
+        final rawEdits = params['Edits'] ?? params['edits'];
+        if (rawEdits is List && rawEdits.isNotEmpty) {
+          return _mapMultiEdit(filePath, rawEdits);
+        }
+        final oldStr =
+            _mapStr(
+              params,
+              const ['Target', 'TargetContent', 'old_string', 'target'],
+              allowPrimitive: true,
+            ) ??
+            '';
+        final newStr =
+            _mapStr(
+              params,
+              const [
+                'Replacement',
+                'ReplacementContent',
+                'new_string',
+                'replacement',
+              ],
+              allowPrimitive: true,
+            ) ??
+            '';
         return (
           name: 'Edit',
           input: {
@@ -3155,35 +3524,12 @@ class AntigravityTransport implements ClaudeCodeTransport {
 
       case 'multi_replace_file_content':
         final filePath =
-            str('Path') ??
-            str('TargetFile') ??
-            str('FilePath') ??
-            str('path') ??
+            _mapStr(params, const ['Path', 'TargetFile', 'FilePath', 'file_path', 'path']) ??
             '';
         final chunks = params['ReplacementChunks'];
-        final edits = <Map<String, Object?>>[];
-        final hunks = <Map<String, Object?>>[];
-        if (chunks is List) {
-          for (final rawChunk in chunks) {
-            if (rawChunk is Map) {
-              final oldStr = '${rawChunk['TargetContent'] ?? ''}';
-              final newStr = '${rawChunk['ReplacementContent'] ?? ''}';
-              final startLine = switch (rawChunk['StartLine']) {
-                final num n => n.round(),
-                final String s => int.tryParse(s.trim()) ?? 1,
-                _ => 1,
-              };
-              edits.add({'old_string': oldStr, 'new_string': newStr});
-              hunks.add(_buildHunk(oldStr, newStr, startLine: startLine));
-            }
-          }
-        }
-        return (
-          name: 'MultiEdit',
-          input: {'file_path': filePath, 'edits': edits},
-          structuredResult: filePath.isNotEmpty && hunks.isNotEmpty
-              ? {'filePath': filePath, 'structuredPatch': hunks}
-              : null,
+        return _mapMultiEdit(
+          filePath,
+          chunks is List ? chunks : const <Object?>[],
         );
 
       case 'run_command' || 'execute_command':
@@ -3331,9 +3677,463 @@ class AntigravityTransport implements ClaudeCodeTransport {
           structuredResult: null,
         );
 
+      case 'run_workflow':
+        final desc = str('Description') ?? str('description');
+        final scriptPath =
+            str('ScriptPath') ?? str('script_path') ?? str('scriptPath');
+        final scriptBody = str('Script') ?? str('script');
+        final workflowName =
+            desc ?? (scriptPath != null ? p.basename(scriptPath) : null);
+        final scriptValue = scriptPath ?? scriptBody;
+        final rawArgs = params['Args'] ?? params['args'];
+        final cwd = str('Cwd') ?? str('cwd');
+        return (
+          name: 'Workflow',
+          input: {
+            'name': ?workflowName,
+            'script': ?scriptValue,
+            'args': ?rawArgs,
+            'cwd': ?cwd,
+          },
+          structuredResult: null,
+        );
+
+      case 'ask_question' || 'AskUserQuestion':
+        final rawQuestions = params['questions'] ?? params['Questions'];
+        final questions = <Map<String, Object?>>[];
+        if (rawQuestions is List) {
+          for (final rawQ in rawQuestions) {
+            final q = rawQ is String ? _decodeJsonContainerString(rawQ) : rawQ;
+            if (q is! Map) continue;
+            final qText = _mapStr(q, const ['question', 'Question', 'prompt']);
+            if (qText == null) continue;
+            final qHeader = _mapStr(q, const ['header', 'Header']);
+            final rawOpts = q['options'] ?? q['Options'];
+            final options = <Map<String, Object?>>[];
+            if (rawOpts is List) {
+              for (final rawOpt in rawOpts) {
+                final opt = rawOpt is String
+                    ? _decodeJsonContainerString(rawOpt)
+                    : rawOpt;
+                if (opt is Map) {
+                  final label =
+                      _mapStr(opt, const ['label', 'Label', 'value', 'text']);
+                  if (label == null) continue;
+                  final desc =
+                      _mapStr(opt, const ['description', 'Description']);
+                  final preview = _mapStr(opt, const ['preview']);
+                  options.add({
+                    'label': label,
+                    'description': ?desc,
+                    'preview': ?preview,
+                  });
+                } else if (opt != null && '$opt'.trim().isNotEmpty) {
+                  options.add({'label': '$opt'.trim()});
+                }
+              }
+            }
+            final multiSelect =
+                q['multiSelect'] == true || q['is_multi_select'] == true;
+            questions.add({
+              'question': qText,
+              'header': ?qHeader,
+              if (options.isNotEmpty) 'options': options,
+              'multiSelect': multiSelect,
+            });
+          }
+        }
+        final parsedAnswers = _extractQuestionAnswers(output);
+        return (
+          name: 'AskUserQuestion',
+          input: {'questions': questions},
+          structuredResult: parsedAnswers.isNotEmpty
+              ? {'answers': parsedAnswers}
+              : null,
+        );
+
+      case 'send_message' || 'SendMessage':
+        final recipient =
+            str('Recipient') ??
+            str('recipient') ??
+            str('to') ??
+            str('agent_id');
+        final message =
+            _mapStr(
+              params,
+              const ['Message', 'message', 'text', 'content'],
+              allowPrimitive: true,
+            ) ??
+            '';
+        final preview = _firstLinePreview(message);
+        final summary = switch ((recipient, preview.isNotEmpty)) {
+          (final r?, true) => '$r: $preview',
+          (final r?, false) => 'to $r',
+          (null, true) => preview,
+          _ => null,
+        };
+        return (
+          name: 'SendMessage',
+          input: {
+            'recipient': ?recipient,
+            'message': message,
+            'summary': ?summary,
+          },
+          structuredResult: null,
+        );
+
+      case 'swarm':
+        final action = (str('action') ?? str('Action') ?? 'status').trim();
+        final workerName = str('name') ?? str('Name');
+        final model = str('model') ?? str('Model');
+        final title = str('title') ?? str('Title');
+        final brief = str('brief') ?? str('Brief');
+        final workspace = str('workspace') ?? str('Workspace');
+        final fork = str('fork') ?? str('Fork');
+        final n = numInt('n') ?? numInt('N');
+        final tasks = params['tasks'] is List ? params['tasks'] as List : null;
+        final hasAll = params.containsKey('all');
+        final all = params['all'] == true;
+        final count = tasks != null && tasks.isNotEmpty ? tasks.length : n;
+        final summary = switch (action) {
+          'add' => [
+            'add',
+            ?workerName,
+            if (count != null && count > 1) '(x$count)',
+            if (model != null) '[$model]',
+            if (workspace != null && workspace != 'inherit') '($workspace)',
+          ].join(' '),
+          'kill' => workerName != null ? 'kill $workerName' : 'kill',
+          'model' => workerName != null
+              ? 'model $workerName -> ${model ?? 'default'}'
+              : 'model -> ${model ?? 'default'}',
+          'title' =>
+            title != null ? 'title: ${_firstLinePreview(title)}' : 'title',
+          'models' => all ? 'models (all)' : 'models',
+          _ => action,
+        };
+        return (
+          name: 'Swarm',
+          input: {
+            'summary': summary,
+            'action': action,
+            'name': ?workerName,
+            'model': ?model,
+            'workspace': ?workspace,
+            'fork': ?fork,
+            'title': ?title,
+            'brief': ?brief,
+            'n': ?n,
+            'tasks': ?tasks,
+            if (hasAll) 'all': all,
+          },
+          structuredResult: null,
+        );
+
+      case 'post_message':
+        final text =
+            _mapStr(
+              params,
+              const ['text', 'Text', 'message', 'Message'],
+              allowPrimitive: true,
+            ) ??
+            '';
+        final channel = str('channel') ?? str('Channel');
+        final preview = _firstLinePreview(text);
+        final summary = channel != null
+            ? (preview.isNotEmpty ? '#$channel: $preview' : '#$channel')
+            : (preview.isNotEmpty ? preview : 'post message');
+        return (
+          name: 'PostMessage',
+          input: {
+            'summary': summary,
+            'channel': ?channel,
+            'text': text,
+          },
+          structuredResult: null,
+        );
+
+      case 'read_board':
+        final since = numInt('since') ?? numInt('Since');
+        final limit = numInt('limit') ?? numInt('Limit');
+        final status = params['status'] == true;
+        final seqs = params['seqs'] is List ? params['seqs'] as List : null;
+        final channel = str('channel') ?? str('Channel');
+        final summary = status
+            ? 'roster status'
+            : (seqs != null && seqs.isNotEmpty)
+            ? 'messages ${seqs.map((s) => '#$s').join(', ')}'
+            : [
+                if (channel != null) '#$channel',
+                since != null ? 'since #$since' : 'latest',
+                if (limit != null) 'limit $limit',
+              ].join(' · ');
+        return (
+          name: 'ReadBoard',
+          input: {
+            'summary': summary,
+            'channel': ?channel,
+            'since': ?since,
+            'limit': ?limit,
+            'seqs': ?seqs,
+            if (status) 'status': true,
+          },
+          structuredResult: null,
+        );
+
+      case 'swarm_wait':
+        final since = numInt('since') ?? numInt('Since');
+        final mentionsOnly = params['mentions_only'] is bool
+            ? params['mentions_only'] as bool
+            : null;
+        final summary = [
+          since != null ? 'since #$since' : 'wait',
+          if (mentionsOnly == false)
+            'all messages'
+          else if (mentionsOnly == true)
+            'mentions only',
+        ].join(' · ');
+        return (
+          name: 'SwarmWait',
+          input: {
+            'summary': summary,
+            'since': ?since,
+            'mentions_only': ?mentionsOnly,
+          },
+          structuredResult: null,
+        );
+
+      case 'manage_subagents':
+        final action = (str('Action') ?? str('action') ?? 'list').trim();
+        final rawIds =
+            params['ConversationIds'] ??
+            params['conversation_ids'] ??
+            params['ids'];
+        final ids = [
+          if (rawIds is List)
+            for (final id in rawIds)
+              if ('$id'.trim().isNotEmpty) '$id'.trim(),
+        ];
+        final summary = ids.isNotEmpty
+            ? '$action (${ids.join(', ')})'
+            : action;
+        return (
+          name: 'ManageSubagents',
+          input: {
+            'summary': summary,
+            'action': action,
+            if (ids.isNotEmpty) 'conversation_ids': ids,
+          },
+          structuredResult: null,
+        );
+
+      case 'define_subagent':
+        final subName = str('Name') ?? str('name');
+        final desc = str('Description') ?? str('description');
+        final model = str('Model') ?? str('model');
+        final sysPrompt =
+            str('SystemPrompt') ??
+            str('system_prompt') ??
+            str('Instructions') ??
+            str('instructions');
+        final tools =
+            params['Tools'] ?? params['tools'] ?? params['AllowedTools'];
+        final enableMcp = params['enable_mcp_tools'];
+        final title = [
+          ?subName,
+          if (model != null) '($model)',
+        ].join(' ').trim();
+        return (
+          name: 'DefineSubagent',
+          input: {
+            'summary': title.isNotEmpty ? title : 'define subagent',
+            'name': ?subName,
+            'model': ?model,
+            'description': ?desc,
+            'system_prompt': ?sysPrompt,
+            'tools': ?tools,
+            'enable_mcp_tools': ?enableMcp,
+          },
+          structuredResult: null,
+        );
+
+      case 'schedule':
+        final prompt = _mapStr(
+          params,
+          const ['Prompt', 'prompt'],
+          allowPrimitive: true,
+        );
+        final cron =
+            str('CronExpression') ?? str('cron_expression') ?? str('cron');
+        final seconds =
+            numInt('DurationSeconds') ?? numInt('duration_seconds');
+        final condition =
+            str('TimerCondition') ?? str('timer_condition');
+        final isDaemon = params['IsDaemon'] ?? params['is_daemon'];
+        final exactTiming = params['ExactTiming'] ?? params['exact_timing'];
+        final maxIterations =
+            numInt('MaxIterations') ?? numInt('max_iterations');
+        final timing = cron != null
+            ? 'cron "$cron"'
+            : seconds != null
+            ? 'in ${seconds}s'
+            : 'schedule';
+        final preview = _firstLinePreview(prompt ?? '');
+        final summary = [
+          timing,
+          if (isDaemon == true) '(daemon)',
+          if (preview.isNotEmpty) '· $preview',
+        ].join(' ');
+        return (
+          name: 'Schedule',
+          input: {
+            'summary': summary,
+            'prompt': ?prompt,
+            'cron': ?cron,
+            'duration_seconds': ?seconds,
+            'timer_condition': ?condition,
+            'is_daemon': ?isDaemon,
+            'exact_timing': ?exactTiming,
+            'max_iterations': ?maxIterations,
+          },
+          structuredResult: null,
+        );
+
+      case 'list_resources':
+        final srv =
+            str('ServerName') ??
+            str('serverName') ??
+            str('server_name') ??
+            str('server') ??
+            serverName ??
+            '';
+        return (
+          name: 'ListResources',
+          input: {
+            'summary': srv.isNotEmpty ? srv : 'all servers',
+            if (srv.isNotEmpty) 'server': srv,
+          },
+          structuredResult: null,
+        );
+
+      case 'read_resource':
+        final srv =
+            str('ServerName') ??
+            str('serverName') ??
+            str('server_name') ??
+            str('server') ??
+            serverName ??
+            '';
+        final uri = str('Uri') ?? str('uri') ?? '';
+        final summary = uri.isNotEmpty
+            ? uri
+            : (srv.isNotEmpty ? srv : 'resource');
+        return (
+          name: 'ReadResource',
+          input: {
+            'summary': summary,
+            if (srv.isNotEmpty) 'server': srv,
+            if (uri.isNotEmpty) 'uri': uri,
+          },
+          structuredResult: null,
+        );
+
       default:
         return (name: rawName, input: params, structuredResult: null);
     }
+  }
+
+  static String? _mapStr(
+    Map<Object?, Object?> map,
+    List<String> keys, {
+    bool allowPrimitive = false,
+  }) {
+    for (final key in keys) {
+      final raw = map[key];
+      if (raw is String && raw.isNotEmpty) return raw;
+      if (allowPrimitive && (raw is num || raw is bool)) return '$raw';
+    }
+    return null;
+  }
+
+  static String _firstLinePreview(String text, {int maxChars = 72}) {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) return '';
+    final line = trimmed.split('\n').first.trim().replaceAll(RegExp(r'\s+'), ' ');
+    return line.length > maxChars ? '${line.substring(0, maxChars)}…' : line;
+  }
+
+  static Map<String, String> _extractQuestionAnswers(String output) {
+    final trimmed = output.trim();
+    if (trimmed.isEmpty) return const {};
+    if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+      try {
+        final decoded = jsonDecode(trimmed);
+        if (decoded is Map) {
+          final raw = decoded['answers'] is Map
+              ? decoded['answers'] as Map
+              : decoded;
+          return {
+            for (final MapEntry(:key, :value) in raw.entries)
+              if (value != null && '$key'.trim().isNotEmpty) '$key': '$value',
+          };
+        }
+      } on FormatException {
+        // Fall through to quoted-pair extraction.
+      }
+    }
+    return questionAnswers(null, trimmed);
+  }
+
+  static ({
+    String name,
+    Map<String, Object?> input,
+    Map<String, Object?>? structuredResult,
+  })
+  _mapMultiEdit(String filePath, List<Object?> rawEntries) {
+    final edits = <Map<String, Object?>>[];
+    final hunks = <Map<String, Object?>>[];
+    for (final rawEntry in rawEntries) {
+      final item = rawEntry is String
+          ? _decodeJsonContainerString(rawEntry)
+          : rawEntry;
+      if (item is! Map) continue;
+      final oldStr =
+          _mapStr(
+            item,
+            const ['Target', 'TargetContent', 'old_string', 'target'],
+            allowPrimitive: true,
+          ) ??
+          '';
+      final newStr =
+          _mapStr(
+            item,
+            const [
+              'Replacement',
+              'ReplacementContent',
+              'new_string',
+              'replacement',
+            ],
+            allowPrimitive: true,
+          ) ??
+          '';
+      if (oldStr.isEmpty && newStr.isEmpty) continue;
+      final rawLine =
+          item['StartLine'] ?? item['startLine'] ?? item['start_line'];
+      final startLine = switch (rawLine) {
+        final num n => n.round(),
+        final String s => int.tryParse(s.trim()) ?? 1,
+        _ => 1,
+      };
+      edits.add({'old_string': oldStr, 'new_string': newStr});
+      hunks.add(_buildHunk(oldStr, newStr, startLine: startLine));
+    }
+    return (
+      name: 'MultiEdit',
+      input: {'file_path': filePath, 'edits': edits},
+      structuredResult: filePath.isNotEmpty && hunks.isNotEmpty
+          ? {'filePath': filePath, 'structuredPatch': hunks}
+          : null,
+    );
   }
 
   static Map<String, Object?> _buildHunk(
@@ -3448,6 +4248,14 @@ class _ActiveTurn {
   bool sawExitPlanMode = false;
   String? lastPlanPath;
   String? lastPlanContent;
+  final Set<int> workflowTaskStarted = {};
+  final Set<int> workflowTaskEnded = {};
+  String? servedModel;
+  String? lastErrorReason;
+  bool emittedFallbackNotice = false;
+  String? lastFallbackServed;
+  String? lastFallbackReason;
+  int fallbackNoticeSeq = 0;
 
   final Map<int, bool> _stepPreHookSent = {};
   final Map<int, bool> _stepPostHookSent = {};
@@ -3518,6 +4326,7 @@ class _ActiveTurn {
       String output,
       Map<String, Object?>? structuredResult,
       bool isError,
+      bool isBackgrounded,
     })
   >
   toolLatest = {};
@@ -3689,6 +4498,20 @@ class _ActiveTurn {
       if (!resultIsError && info.structuredResult != null)
         'tool_use_result': info.structuredResult,
     }, persist: true);
+
+    if (info.mappedName == 'Workflow' &&
+        !info.isBackgrounded &&
+        workflowTaskStarted.contains(stepIndex) &&
+        workflowTaskEnded.add(stepIndex)) {
+      _emitWorkflowNotification(
+        stepIndex: stepIndex,
+        toolId: info.toolId,
+        status: resultIsError ? 'failed' : 'completed',
+        summary: info.output.isNotEmpty
+            ? info.output
+            : (resultIsError ? 'Workflow failed' : 'Workflow completed'),
+      );
+    }
   }
 
   void settleEarlierSteps(int currentStepIndex) {
@@ -3708,6 +4531,13 @@ class _ActiveTurn {
     if (step['conversation_id'] case final String convId
         when convId.isNotEmpty) {
       onConversationBound(convId);
+    }
+    _inspectModelFields(step);
+    final stepErrorReason = _nonEmptyStr(
+      step['error_reason'] ?? step['errorReason'],
+    );
+    if (stepErrorReason != null) {
+      lastErrorReason = stepErrorReason;
     }
     final stepIndex = (step['step_index'] as num?)?.round() ?? 0;
     final state = step['state'] as String? ?? '';
@@ -3871,6 +4701,9 @@ class _ActiveTurn {
         serverName: serverName,
       );
       final toolId = 'agy-tool-$turnKey-$stepIndex';
+      final isBackgroundedDaemon = rawOutputStr.contains(
+        'Tool is running as a background task',
+      );
 
       toolLatest[stepIndex] = (
         toolId: toolId,
@@ -3880,6 +4713,7 @@ class _ActiveTurn {
         output: cleanedOutput,
         structuredResult: mapped.structuredResult,
         isError: isError,
+        isBackgrounded: isBackgroundedDaemon,
       );
 
       if (toolEmittedActive[stepIndex] != true) {
@@ -3912,7 +4746,7 @@ class _ActiveTurn {
           'uuid': 'agy-tool-msg-$turnKey-$stepIndex',
           'message': {
             'id': 'agy-tool-msg-$turnKey-$stepIndex',
-            'model': transport._model,
+            'model': servedModel ?? transport._model,
             'role': 'assistant',
             'content': [
               {
@@ -3925,14 +4759,181 @@ class _ActiveTurn {
             'usage': ?attachedUsage,
           },
         }, persist: true);
+
+        if (mapped.name == 'Workflow') {
+          workflowTaskStarted.add(stepIndex);
+          final wfTitle =
+              '${mapped.input['name'] ?? ''}'.trim().isNotEmpty
+                  ? '${mapped.input['name']}'.trim()
+                  : 'Workflow';
+          transport._emit({
+            'type': 'system',
+            'subtype': 'task_started',
+            'uuid': 'agy-wf-start-$turnKey-$stepIndex',
+            'task_id': toolId,
+            'tool_use_id': toolId,
+            'task_type': 'local_workflow',
+            'description': wfTitle,
+          });
+        }
       }
 
-      final isBackgroundedDaemon = rawOutputStr.contains(
-        'Tool is running as a background task',
-      );
       if (state == 'DONE' || isError || isBackgroundedDaemon) {
         completeToolStep(stepIndex);
       }
+    }
+  }
+
+  static String? _nonEmptyStr(Object? value) => switch (value) {
+    final String s when s.trim().isNotEmpty => s.trim(),
+    _ => null,
+  };
+
+  void _emitWorkflowNotification({
+    required int stepIndex,
+    required String toolId,
+    required String status,
+    required String summary,
+  }) {
+    transport._emit({
+      'type': 'system',
+      'subtype': 'task_notification',
+      'uuid': 'agy-wf-done-$turnKey-$stepIndex',
+      'task_id': toolId,
+      'tool_use_id': toolId,
+      'status': status,
+      'summary': summary,
+    });
+  }
+
+  void _finishOpenWorkflows({bool aborted = false}) {
+    for (final idx in workflowTaskStarted) {
+      if (!workflowTaskEnded.add(idx)) continue;
+      final info = toolLatest[idx];
+      if (info == null) continue;
+      final status = aborted
+          ? 'stopped'
+          : (info.isError ? 'failed' : 'completed');
+      _emitWorkflowNotification(
+        stepIndex: idx,
+        toolId: info.toolId,
+        status: status,
+        summary: info.output.isNotEmpty
+            ? info.output
+            : (status == 'completed' ? 'Workflow completed' : 'Workflow $status'),
+      );
+    }
+  }
+
+  void _emitNotice(String content, {String level = 'warning'}) {
+    final clean = content.trim();
+    if (clean.isEmpty) return;
+    _emitAndLog({
+      'type': 'system',
+      'subtype': 'informational',
+      'uuid': 'agy-notice-$turnKey-${++fallbackNoticeSeq}',
+      // Note: `ClaudeTranslator._system` drops `level == 'info'`; use
+      // `'warning'` or `'notice'` so surfaced notices always render.
+      'level': level == 'info' ? 'notice' : level,
+      'content': clean,
+    }, persist: true);
+  }
+
+  String? _inspectModelFields(Map<Object?, Object?> payload) {
+    final usageMap = payload['usage'] is Map ? payload['usage'] as Map : null;
+    final rawServed =
+        _nonEmptyStr(payload['served_model'] ?? payload['servedModel']) ??
+        _nonEmptyStr(usageMap?['served_model'] ?? usageMap?['servedModel']) ??
+        _nonEmptyStr(payload['fallback_model'] ?? payload['fallbackModel']);
+    if (rawServed != null) {
+      servedModel = rawServed;
+    }
+    final requested = _nonEmptyStr(
+      payload['requested_model'] ?? payload['requestedModel'],
+    );
+    final reason = _nonEmptyStr(
+      payload['fallback_reason'] ??
+          payload['fallbackReason'] ??
+          payload['model_fallback_reason'] ??
+          payload['fallback_notice'],
+    );
+    final explicitFallback =
+        payload['is_fallback'] == true ||
+        payload['fallback'] == true ||
+        payload['model_fallback'] != null ||
+        _nonEmptyStr(payload['fallback_model'] ?? payload['fallbackModel']) !=
+            null;
+
+    final requestedBare = AntigravityModels.bareModelId(
+      requested ?? transport._model,
+    );
+    final servedBare = rawServed != null
+        ? AntigravityModels.bareModelId(rawServed)
+        : '';
+    final mismatch =
+        servedBare.isNotEmpty &&
+        servedBare.toLowerCase() != requestedBare.toLowerCase();
+    if (!mismatch && !explicitFallback && reason == null) return null;
+
+    final servedLower = servedBare.toLowerCase();
+    final isNewModel = servedLower.isNotEmpty
+        ? servedLower != lastFallbackServed
+        : !emittedFallbackNotice;
+    final isNewReason = reason != null && reason != lastFallbackReason;
+    if (!isNewModel && !isNewReason) return null;
+
+    emittedFallbackNotice = true;
+    if (servedLower.isNotEmpty) {
+      lastFallbackServed = servedLower;
+    }
+    if (reason != null) {
+      lastFallbackReason = reason;
+    }
+
+    final notice = mismatch
+        ? 'Model fallback: requested $requestedBare, served by $servedBare'
+              '${reason != null ? ' ($reason)' : ''}'
+        : (reason ?? 'Model fallback active');
+    _emitNotice(notice, level: 'warning');
+    return notice;
+  }
+
+  void _handleSystemEvent(String eventKind, Map<String, Object?> event) {
+    final nested = event[eventKind];
+    final payload = nested is Map
+        ? nested.cast<String, Object?>()
+        : event;
+    final fallbackNotice = _inspectModelFields(payload);
+    final errReason = _nonEmptyStr(
+      payload['error_reason'] ?? payload['errorReason'],
+    );
+    if (errReason != null) {
+      lastErrorReason = errReason;
+    }
+    final text = _nonEmptyStr(
+      payload['content'] ??
+          payload['message'] ??
+          payload['text'] ??
+          payload['notice'] ??
+          payload['summary'],
+    );
+    final rawLevel =
+        '${payload['level'] ?? payload['severity'] ?? eventKind}'
+            .trim()
+            .toLowerCase();
+    final level = switch (rawLevel) {
+      'warning' || 'warn' || 'error' || 'model_fallback' => 'warning',
+      _ => errReason != null ? 'warning' : 'notice',
+    };
+    if (text != null && text != fallbackNotice) {
+      final full =
+          errReason != null &&
+              !text.toLowerCase().contains(errReason.toLowerCase())
+          ? '$text ($errReason)'
+          : text;
+      _emitNotice(full, level: level);
+    } else if (text == null && errReason != null && fallbackNotice == null) {
+      _emitNotice(errReason, level: 'warning');
     }
   }
 
@@ -3956,6 +4957,12 @@ class _ActiveTurn {
             when convId.isNotEmpty) {
           onConversationBound(convId);
         }
+        _inspectModelFields(event);
+        if (event['init'] case final Map initMap) {
+          _inspectModelFields(initMap);
+        }
+      case 'system' || 'notice' || 'warning' || 'model_fallback':
+        _handleSystemEvent('${event['event']}', event);
       case 'step_update':
         if (event['step_update'] case final Map step) {
           handleStepUpdate(step.cast<String, Object?>());
@@ -3968,17 +4975,34 @@ class _ActiveTurn {
         for (final idx in [...toolEmittedActive.keys]) {
           completeToolStep(idx);
         }
+        _finishOpenWorkflows(aborted: transport._interrupted);
         final result =
             (event['result'] as Map?)?.cast<String, Object?>() ?? const {};
         if (result['conversation_id'] case final String convId
             when convId.isNotEmpty) {
           onConversationBound(convId);
         }
+        _inspectModelFields(event);
+        _inspectModelFields(result);
         final status = result['status'] as String? ?? 'SUCCESS';
         final isError = status != 'SUCCESS';
         gotError = isError;
         final responseText = '${result['response'] ?? ''}'.trim();
         final errorText = '${result['error'] ?? ''}'.trim();
+        final errorReason =
+            _nonEmptyStr(
+              result['error_reason'] ??
+                  result['errorReason'] ??
+                  event['error_reason'] ??
+                  event['errorReason'],
+            ) ??
+            lastErrorReason;
+        if (errorReason != null) {
+          lastErrorReason = errorReason;
+          if (!isError) {
+            _emitNotice('Warning ($errorReason)', level: 'warning');
+          }
+        }
         final usage = transport._recordResultUsage(
           result['usage'],
           hadStepUsage: hadStepUsage,
@@ -3989,7 +5013,8 @@ class _ActiveTurn {
             !streamedAnyResponse &&
             !transport._interrupted &&
             AntigravityAccounts.instance.autoSwitch.enabled) {
-          final combinedErr = '$errorText $responseText'.toLowerCase();
+          final combinedErr =
+              '$errorText ${errorReason ?? ''} $responseText'.toLowerCase();
           if (combinedErr.contains('resource_exhausted') ||
               combinedErr.contains('quota') ||
               combinedErr.contains('rate limit') ||
@@ -3998,7 +5023,7 @@ class _ActiveTurn {
             hitQuotaLimit = true;
             deferredQuotaError = errorText.isNotEmpty
                 ? errorText
-                : responseText;
+                : (errorReason ?? responseText);
             if (!done.isCompleted) {
               done.complete();
             }
@@ -4011,6 +5036,7 @@ class _ActiveTurn {
             isError: isError,
             responseText: responseText,
             errorText: errorText,
+            errorReason: errorReason,
             usage: usage,
           );
         } else {
@@ -4020,6 +5046,7 @@ class _ActiveTurn {
               isError: isError,
               responseText: responseText,
               errorText: errorText,
+              errorReason: errorReason,
               usage: usage,
             ),
           );
@@ -4088,12 +5115,31 @@ class _ActiveTurn {
         lower.contains('user denied permission');
   }
 
+  static String _formatErrorResult({
+    required String errorText,
+    required String responseText,
+    required String? errorReason,
+  }) {
+    final base = errorText.isNotEmpty
+        ? errorText
+        : (responseText.isNotEmpty ? responseText : '');
+    if (errorReason != null && errorReason.isNotEmpty) {
+      if (base.isEmpty) return errorReason;
+      if (!base.toLowerCase().contains(errorReason.toLowerCase())) {
+        return '$base ($errorReason)';
+      }
+    }
+    return base.isNotEmpty ? base : 'Antigravity CLI 执行出错';
+  }
+
   void _emitResultAndComplete({
     required bool isError,
     required String responseText,
     required String errorText,
+    required String? errorReason,
     required Map<String, Object?>? usage,
   }) {
+    final reportedModel = servedModel ?? transport._model;
     if (!isError &&
         !transport._interrupted &&
         transport._permissionMode == 'plan' &&
@@ -4114,7 +5160,7 @@ class _ActiveTurn {
           'uuid': 'agy-final-$turnKey',
           'message': {
             'id': 'agy-final-$turnKey',
-            'model': transport._model,
+            'model': reportedModel,
             'role': 'assistant',
             'content': [
               {'type': 'text', 'text': fallbackText},
@@ -4131,7 +5177,7 @@ class _ActiveTurn {
         'uuid': 'agy-perm-abort-$turnKey',
         'message': {
           'id': 'agy-perm-abort-$turnKey',
-          'model': transport._model,
+          'model': reportedModel,
           'role': 'assistant',
           'content': [
             {
@@ -4156,19 +5202,23 @@ class _ActiveTurn {
           : 'success',
       'is_error': isError && !transport._interrupted,
       'result': isError
-          ? (errorText.isNotEmpty
-                ? errorText
-                : responseText.isNotEmpty
-                ? responseText
-                : 'Antigravity CLI 执行出错')
+          ? _formatErrorResult(
+              errorText: errorText,
+              responseText: responseText,
+              errorReason: errorReason,
+            )
           : responseText,
+      if (errorReason != null && errorReason.isNotEmpty)
+        'error_reason': errorReason,
+      if (servedModel != null && servedModel!.isNotEmpty)
+        'served_model': servedModel,
       // `agy`'s `result.duration_seconds` is cumulative conversation age
       // since step 0, not the current turn's duration; always report this
       // turn's own wall-clock elapsed time instead.
       'duration_ms': transport._elapsedTurnMs(startedAt),
       'usage': ?usage,
       'modelUsage': {
-        AntigravityModels.bareModelId(transport._model): {
+        AntigravityModels.bareModelId(reportedModel): {
           'contextWindow': transport._maxContextTokens,
           ...?usage,
         },
@@ -4184,6 +5234,7 @@ class _ActiveTurn {
     required bool isError,
     required String responseText,
     required String errorText,
+    required String? errorReason,
     required Map<String, Object?>? usage,
   }) async {
     try {
@@ -4197,6 +5248,7 @@ class _ActiveTurn {
         isError: isError,
         responseText: responseText,
         errorText: errorText,
+        errorReason: errorReason,
         usage: usage,
       );
     } finally {
@@ -4227,19 +5279,27 @@ class _ActiveTurn {
     for (final idx in [...toolEmittedActive.keys]) {
       completeToolStep(idx);
     }
+    _finishOpenWorkflows(aborted: true);
     if (!gotResult) {
       final errText = stderrLines.join('\n').trim();
+      final failed = !transport._interrupted && exitCode != 0;
       transport._emit({
         'type': 'result',
-        'subtype': transport._interrupted || exitCode == 0
-            ? 'success'
-            : 'error',
-        'is_error': !transport._interrupted && exitCode != 0,
-        'result': !transport._interrupted && exitCode != 0
-            ? (errText.isNotEmpty
-                  ? errText
-                  : 'Antigravity CLI 退出（代码 $exitCode）')
+        'subtype': !failed ? 'success' : 'error',
+        'is_error': failed,
+        'result': failed
+            ? _formatErrorResult(
+                errorText: errText.isNotEmpty
+                    ? errText
+                    : 'Antigravity CLI 退出（代码 $exitCode）',
+                responseText: '',
+                errorReason: lastErrorReason,
+              )
             : '',
+        if (lastErrorReason != null && lastErrorReason!.isNotEmpty)
+          'error_reason': lastErrorReason,
+        if (servedModel != null && servedModel!.isNotEmpty)
+          'served_model': servedModel,
         'duration_ms': transport._elapsedTurnMs(startedAt),
       });
     }

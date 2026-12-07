@@ -23266,7 +23266,7 @@ abstract class AppLocalizations {
   /// No description provided for @settingsKernelsKeywords.
   ///
   /// In en, this message translates to:
-  /// **'kernel kernels cli startup path location prewarm keep alive antigravity codebuddy claude codex agy 内核 启动 位置 路径 预热 启动参数'**
+  /// **'kernel kernels cli startup path location prewarm keep alive antigravity codebuddy claude codex agy acp update retry retries nudge duplicate 内核 启动 位置 路径 预热 启动参数 更新 重复 重试 唤醒'**
   String get settingsKernelsKeywords;
 
   /// No description provided for @kernelsSettingsDescription.
@@ -23496,6 +23496,96 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Accounts…'**
   String get kernelsManageAccountsButton;
+
+  /// No description provided for @kernelsUpdateButton.
+  ///
+  /// In en, this message translates to:
+  /// **'Update CLI'**
+  String get kernelsUpdateButton;
+
+  /// No description provided for @kernelsUpdatingButton.
+  ///
+  /// In en, this message translates to:
+  /// **'Updating…'**
+  String get kernelsUpdatingButton;
+
+  /// No description provided for @kernelsUpdateUpToDate.
+  ///
+  /// In en, this message translates to:
+  /// **'Antigravity CLI is up to date ({version}).'**
+  String kernelsUpdateUpToDate(String version);
+
+  /// No description provided for @kernelsUpdateToVersion.
+  ///
+  /// In en, this message translates to:
+  /// **'Updated Antigravity CLI: {from} → {to}.'**
+  String kernelsUpdateToVersion(String from, String to);
+
+  /// No description provided for @kernelsUpdateDone.
+  ///
+  /// In en, this message translates to:
+  /// **'{name} CLI updated.'**
+  String kernelsUpdateDone(String name);
+
+  /// No description provided for @kernelsDuplicateBinariesNotice.
+  ///
+  /// In en, this message translates to:
+  /// **'Duplicate or stale agy binaries found: {paths}'**
+  String kernelsDuplicateBinariesNotice(String paths);
+
+  /// No description provided for @kernelsDuplicateShadowHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Some copies appear earlier in PATH; consider removing stale copies.'**
+  String get kernelsDuplicateShadowHint;
+
+  /// No description provided for @kernelsAcpBackendLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Experimental ACP Backend (agy acp)'**
+  String get kernelsAcpBackendLabel;
+
+  /// No description provided for @kernelsAcpBackendDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Launch Antigravity sessions via experimental `agy acp --stdio` JSON-RPC transport instead of `stream-json` (takes effect on new sessions).'**
+  String get kernelsAcpBackendDescription;
+
+  /// No description provided for @kernelsMaxApiRetriesLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Model API Max Retries'**
+  String get kernelsMaxApiRetriesLabel;
+
+  /// No description provided for @kernelsMaxApiRetriesDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Overrides `AGY_CLI_MODEL_API_MAX_RETRIES` for new Antigravity processes. Leave empty for the CLI default.'**
+  String get kernelsMaxApiRetriesDescription;
+
+  /// No description provided for @kernelsBgIdleNudgeLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Background Task Idle Nudge (s)'**
+  String get kernelsBgIdleNudgeLabel;
+
+  /// No description provided for @kernelsBgIdleNudgeDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Overrides `AGY_CLI_BACKGROUND_TASK_IDLE_NUDGE_SECONDS` before nudging idle background tasks. Leave empty for the CLI default.'**
+  String get kernelsBgIdleNudgeDescription;
+
+  /// No description provided for @kernelsCliDefaultHint.
+  ///
+  /// In en, this message translates to:
+  /// **'CLI default'**
+  String get kernelsCliDefaultHint;
+
+  /// No description provided for @kernelsInvalidNonNegativeInt.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter a non-negative whole number, or leave empty for CLI default.'**
+  String get kernelsInvalidNonNegativeInt;
 
   /// No description provided for @composerManageKernels.
   ///

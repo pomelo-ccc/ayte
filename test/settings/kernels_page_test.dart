@@ -3,6 +3,8 @@ import 'dart:io';
 import 'package:baocode/chat/chat_screen.dart';
 import 'package:baocode/chat/chat_session.dart';
 import 'package:baocode/chat/composer/composer_picker.dart';
+import 'package:baocode/kernel/antigravity/antigravity_cli.dart';
+import 'package:baocode/kernel/claude_code/claude_code_transport.dart';
 import 'package:baocode/kernel/claude_code/claude_core_setting.dart';
 import 'package:baocode/kernel/claude_code/claude_path_setting.dart';
 import 'package:baocode/kernel/kernel_settings.dart';
@@ -447,4 +449,283 @@ void main() {
 
     expect(openedSections, [SettingsSection.kernels]);
   });
+
+  testWidgets(
+    'KernelsSettingsPage surfaces duplicate/stale agy notice, handles Update CLI, ACP toggle, and runtime resilience settings',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1100, 1200));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      var currentVersion = '1.5.15';
+      var updateCalls = 0;
+
+      await tester.pumpWidget(
+        wrap(
+          KernelsSettingsPage(
+            settings: settings,
+            statusProbe: (kernelId) async => kernelId == 'antigravity-cli'
+                ? LocalClaudeFound('/Users/tester/.local/bin/agy', currentVersion)
+                : const LocalClaudeMissing(),
+            dataDirLookup: (_) async => null,
+            antigravityInstallations: () async => AntigravityInstallationsReport(
+              installations: [
+                AntigravityInstallation(
+                  path: '/Users/tester/.local/bin/agy',
+                  rawVersion: currentVersion,
+                  version: AntigravityVersion.tryParse(currentVersion),
+                  isSelected: true,
+                  inPath: true,
+                ),
+                AntigravityInstallation(
+                  path: '/Users/tester/.gemini/bin/agy',
+                  rawVersion: '1.5.10',
+                  version: AntigravityVersion.tryParse('1.5.10'),
+                  isSelected: false,
+                  inPath: true,
+                  shadowsSelected: true,
+                ),
+              ],
+              selected: AntigravityInstallation(
+                path: '/Users/tester/.local/bin/agy',
+                rawVersion: currentVersion,
+                version: AntigravityVersion.tryParse(currentVersion),
+                isSelected: true,
+                inPath: true,
+              ),
+            ),
+            updateAntigravity: () async {
+              updateCalls++;
+              final prev = currentVersion;
+              currentVersion = '1.5.25';
+              return AntigravityCliUpdateResult(
+                executable: '/Users/tester/.local/bin/agy',
+                exitCode: 0,
+                stdout: 'Updated',
+                stderr: '',
+                previousVersion: prev,
+                status: const LocalClaudeFound(
+                  '/Users/tester/.local/bin/agy',
+                  '1.5.25',
+                ),
+              );
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Resolved path and duplicate/stale PATH warning are surfaced.
+      expect(
+        find.textContaining('/Users/tester/.local/bin/agy'),
+        findsWidgets,
+      );
+      expect(
+        find.textContaining('/Users/tester/.gemini/bin/agy (1.5.10)'),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('Some copies appear earlier in PATH'),
+        findsOneWidget,
+      );
+
+      // Update CLI updates version and shows inline result feedback.
+      final updateBtn = find.text('Update CLI');
+      await tester.scrollUntilVisible(
+        updateBtn,
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(updateBtn);
+      await settleUntil(
+        tester,
+        () => updateCalls == 1 && find.textContaining('1.5.25').evaluate().isNotEmpty,
+      );
+      expect(
+        find.text('Updated Antigravity CLI: 1.5.15 → 1.5.25.'),
+        findsOneWidget,
+      );
+      expect(find.text('1.5.25'), findsWidgets);
+
+      // Experimental ACP backend switch persists setting and displays ACP tag.
+      final acpRow = find.text('Experimental ACP Backend (agy acp)');
+      await tester.scrollUntilVisible(
+        acpRow,
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(acpRow);
+      await settleUntil(
+        tester,
+        () => settings[KernelSettings.antigravityUseAcpKey] == true,
+      );
+      expect(settings[KernelSettings.antigravityUseAcpKey], isTrue);
+      expect(find.text('ACP'), findsOneWidget);
+
+      // Invalid non-integer retries displays validation error without persisting.
+      final retriesField = find.bySemanticsLabel(
+        'Antigravity Model API Max Retries',
+      );
+      await tester.scrollUntilVisible(
+        retriesField,
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.descendant(of: retriesField, matching: find.byType(TextField)),
+        '-2',
+      );
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pumpAndSettle();
+      expect(
+        find.text(
+          'Enter a non-negative whole number, or leave empty for CLI default.',
+        ),
+        findsOneWidget,
+      );
+      expect(settings[KernelSettings.antigravityMaxApiRetriesKey], isNull);
+
+      // Clearing the invalid draft back to empty clears the validation error
+      // even when the previously persisted value was already null ('').
+      await tester.enterText(
+        find.descendant(of: retriesField, matching: find.byType(TextField)),
+        '',
+      );
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pumpAndSettle();
+      expect(
+        find.text(
+          'Enter a non-negative whole number, or leave empty for CLI default.',
+        ),
+        findsNothing,
+      );
+      expect(settings[KernelSettings.antigravityMaxApiRetriesKey], isNull);
+
+      // Valid retries and idle nudge values persist cleanly.
+      await tester.enterText(
+        find.descendant(of: retriesField, matching: find.byType(TextField)),
+        '5',
+      );
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await settleUntil(
+        tester,
+        () => settings[KernelSettings.antigravityMaxApiRetriesKey] == 5,
+      );
+      expect(settings[KernelSettings.antigravityMaxApiRetriesKey], 5);
+
+      final nudgeField = find.bySemanticsLabel(
+        'Antigravity Background Task Idle Nudge (s)',
+      );
+      await tester.scrollUntilVisible(
+        nudgeField,
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.descendant(of: nudgeField, matching: find.byType(TextField)),
+        '120',
+      );
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await settleUntil(
+        tester,
+        () => settings[KernelSettings.antigravityBgIdleNudgeSecondsKey] == 120,
+      );
+      expect(settings[KernelSettings.antigravityBgIdleNudgeSecondsKey], 120);
+
+      // Clearing field restores CLI default (null).
+      await tester.enterText(
+        find.descendant(of: retriesField, matching: find.byType(TextField)),
+        '',
+      );
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await settleUntil(
+        tester,
+        () => settings[KernelSettings.antigravityMaxApiRetriesKey] == null,
+      );
+      expect(settings[KernelSettings.antigravityMaxApiRetriesKey], isNull);
+    },
+  );
+
+  testWidgets(
+    'KernelsSettingsPage surfaces updateCli failure message and Chinese labels',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1100, 1200));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      await tester.pumpWidget(
+        wrap(
+          KernelsSettingsPage(
+            settings: settings,
+            statusProbe: (kernelId) async => kernelId == 'antigravity-cli'
+                ? const LocalClaudeFound('/Users/tester/.local/bin/agy', '1.5.25')
+                : const LocalClaudeMissing(),
+            dataDirLookup: (_) async => null,
+            updateAntigravity: () async =>
+                throw const ClaudeUnavailable('更新失败', detail: 'offline'),
+          ),
+          locale: const Locale('zh'),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('更新 CLI'), findsOneWidget);
+      expect(find.text('实验性 ACP 后端（agy acp）'), findsOneWidget);
+      expect(find.text('模型 API 最大重试次数'), findsOneWidget);
+      expect(find.text('后台任务空闲唤醒阈值（秒）'), findsOneWidget);
+
+      await tester.tap(find.text('更新 CLI'));
+      await tester.pumpAndSettle();
+      expect(find.text('更新失败: offline'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'KernelsSettingsPage suppresses duplicate binary notice when configured custom path is missing',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1100, 1200));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      await tester.runAsync(() async {
+        await settings.update('antigravity.path', '/missing/custom/agy');
+      });
+
+      await tester.pumpWidget(
+        wrap(
+          KernelsSettingsPage(
+            settings: settings,
+            statusProbe: (kernelId) async => kernelId == 'antigravity-cli'
+                ? const LocalClaudeFailed('找不到可执行文件：/missing/custom/agy')
+                : const LocalClaudeMissing(),
+            dataDirLookup: (_) async => null,
+            antigravityInstallations: () async => AntigravityInstallationsReport(
+              configuredPath: '/missing/custom/agy',
+              configuredPathMissing: true,
+              installations: [
+                AntigravityInstallation(
+                  path: '/Users/tester/.local/bin/agy',
+                  rawVersion: '1.5.25',
+                  version: AntigravityVersion.tryParse('1.5.25'),
+                  isSelected: false,
+                  inPath: true,
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.text('找不到可执行文件：/missing/custom/agy'),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('Duplicate or stale agy binaries found'),
+        findsNothing,
+      );
+    },
+  );
 }

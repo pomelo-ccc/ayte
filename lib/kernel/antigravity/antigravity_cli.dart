@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
 import '../../models/model_provider.dart' show formatTokens;
+import '../../network/network_proxy_io.dart';
 import '../../settings/user_settings.dart' show GlobalStorage;
 import '../claude_code/claude_code_transport.dart';
 import '../claude_code/claude_environment.dart';
@@ -1055,12 +1056,251 @@ class _FamilyBuilder {
   final Map<String, String> variantLabels = {};
 }
 
+/// Parsed SemVer 2.0 version for comparing `agy` CLI binaries.
+class AntigravityVersion implements Comparable<AntigravityVersion> {
+  const AntigravityVersion({
+    required this.major,
+    required this.minor,
+    required this.patch,
+    this.preRelease = const [],
+    this.build,
+    required this.raw,
+  });
+
+  final int major;
+  final int minor;
+  final int patch;
+  final List<String> preRelease;
+  final String? build;
+  final String raw;
+
+  static final RegExp _pattern = RegExp(
+    r'(?:^|[^0-9A-Za-z.])v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?=$|[^0-9A-Za-z.])',
+  );
+
+  /// Extracts and parses the first SemVer version token from [raw], or
+  /// returns `null` when none can be parsed.
+  static AntigravityVersion? tryParse(String? raw) {
+    if (raw == null) return null;
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return null;
+    final match = _pattern.firstMatch(trimmed);
+    if (match == null) return null;
+    final major = int.tryParse(match.group(1)!);
+    final minor = int.tryParse(match.group(2)!);
+    final patch = int.tryParse(match.group(3)!);
+    if (major == null || minor == null || patch == null) return null;
+    final preRaw = match.group(4);
+    final preRelease = preRaw == null || preRaw.isEmpty
+        ? const <String>[]
+        : List<String>.unmodifiable(preRaw.split('.'));
+    return AntigravityVersion(
+      major: major,
+      minor: minor,
+      patch: patch,
+      preRelease: preRelease,
+      build: match.group(5),
+      raw: trimmed,
+    );
+  }
+
+  /// Compares two raw `--version` strings when both contain valid SemVer.
+  static int? compareRaw(String? a, String? b) {
+    final va = tryParse(a);
+    final vb = tryParse(b);
+    if (va == null || vb == null) return null;
+    return va.compareTo(vb);
+  }
+
+  @override
+  int compareTo(AntigravityVersion other) {
+    if (major != other.major) return major.compareTo(other.major);
+    if (minor != other.minor) return minor.compareTo(other.minor);
+    if (patch != other.patch) return patch.compareTo(other.patch);
+    if (preRelease.isEmpty && other.preRelease.isEmpty) return 0;
+    if (preRelease.isEmpty) return 1;
+    if (other.preRelease.isEmpty) return -1;
+    final minLen = preRelease.length < other.preRelease.length
+        ? preRelease.length
+        : other.preRelease.length;
+    for (var i = 0; i < minLen; i++) {
+      final a = preRelease[i];
+      final b = other.preRelease[i];
+      final ai = int.tryParse(a);
+      final bi = int.tryParse(b);
+      if (ai != null && bi != null) {
+        final cmp = ai.compareTo(bi);
+        if (cmp != 0) return cmp;
+      } else if (ai != null) {
+        return -1;
+      } else if (bi != null) {
+        return 1;
+      } else {
+        final cmp = a.compareTo(b);
+        if (cmp != 0) return cmp;
+      }
+    }
+    return preRelease.length.compareTo(other.preRelease.length);
+  }
+
+  bool operator <(AntigravityVersion other) => compareTo(other) < 0;
+  bool operator <=(AntigravityVersion other) => compareTo(other) <= 0;
+  bool operator >(AntigravityVersion other) => compareTo(other) > 0;
+  bool operator >=(AntigravityVersion other) => compareTo(other) >= 0;
+
+  @override
+  bool operator ==(Object other) =>
+      other is AntigravityVersion && compareTo(other) == 0;
+
+  @override
+  int get hashCode => Object.hash(major, minor, patch, Object.hashAll(preRelease));
+
+  @override
+  String toString() =>
+      preRelease.isEmpty
+          ? '$major.$minor.$patch'
+          : '$major.$minor.$patch-${preRelease.join('.')}';
+}
+
+/// A discovered `agy` CLI binary on disk and its probed version.
+class AntigravityInstallation {
+  const AntigravityInstallation({
+    required this.path,
+    this.resolvedPath,
+    this.rawVersion,
+    this.version,
+    this.isCustom = false,
+    this.isSelected = false,
+    this.inPath = false,
+    this.shadowsSelected = false,
+  });
+
+  final String path;
+  final String? resolvedPath;
+  final String? rawVersion;
+  final AntigravityVersion? version;
+  final bool isCustom;
+  final bool isSelected;
+  final bool inPath;
+
+  /// True when this non-selected binary appears earlier in `PATH` than the
+  /// selected binary (or appears in `PATH` when the selected binary is not in
+  /// `PATH`), so invoking bare `agy` in a shell would hit this copy instead.
+  final bool shadowsSelected;
+
+  String get displayLabel {
+    final ver = rawVersion?.trim();
+    if (ver != null && ver.isNotEmpty) return '$path ($ver)';
+    return path;
+  }
+}
+
+/// Result of multi-installation `agy` binary discovery and version selection.
+class AntigravityInstallationsReport {
+  const AntigravityInstallationsReport({
+    required this.installations,
+    this.selected,
+    this.configuredPath,
+    this.configuredPathMissing = false,
+  });
+
+  final List<AntigravityInstallation> installations;
+  final AntigravityInstallation? selected;
+  final String? configuredPath;
+  final bool configuredPathMissing;
+
+  List<AntigravityInstallation> get duplicateInstallations => [
+    for (final inst in installations)
+      if (!inst.isSelected) inst,
+  ];
+
+  List<AntigravityInstallation> get staleInstallations {
+    final activeVersion = selected?.version;
+    return [
+      for (final inst in duplicateInstallations)
+        if (inst.shadowsSelected ||
+            (activeVersion != null &&
+                inst.version != null &&
+                inst.version! < activeVersion))
+          inst,
+    ];
+  }
+
+  bool get hasDuplicates => duplicateInstallations.isNotEmpty;
+}
+
+/// Outcome of executing `<exe> update` via [LocalAntigravity.updateCli].
+class AntigravityCliUpdateResult {
+  const AntigravityCliUpdateResult({
+    required this.executable,
+    required this.exitCode,
+    required this.stdout,
+    required this.stderr,
+    this.previousVersion,
+    this.status,
+    this.report,
+  });
+
+  final String executable;
+  final int exitCode;
+  final String stdout;
+  final String stderr;
+  final String? previousVersion;
+  final LocalClaudeStatus? status;
+  final AntigravityInstallationsReport? report;
+
+  bool get success => exitCode == 0;
+
+  String? get updatedVersion => switch (status) {
+    LocalClaudeFound(:final version) => version,
+    _ => report?.selected?.rawVersion,
+  };
+
+  bool get versionChanged =>
+      previousVersion != null &&
+      updatedVersion != null &&
+      previousVersion != updatedVersion;
+}
+
+class _CandidateSpec {
+  _CandidateSpec({
+    required this.path,
+    required this.resolvedPath,
+    required this.candidateIndex,
+    required this.isCustom,
+    required this.inPath,
+    required this.pathOrder,
+  });
+
+  final String path;
+  final String resolvedPath;
+  final int candidateIndex;
+  final bool isCustom;
+  bool inPath;
+  int? pathOrder;
+}
+
 /// Locates and inspects the Antigravity CLI (`agy`) on this machine.
 abstract final class LocalAntigravity {
   static bool? _installed;
   static Map<String, String>? _shellEnv;
+  static AntigravityInstallationsReport? _lastInstallationsReport;
   static Future<void>? _refreshInFlight;
   static bool _refreshPendingFollowUp = false;
+
+  static AntigravityInstallationsReport? get lastInstallationsReport =>
+      _lastInstallationsReport;
+
+  @visibleForTesting
+  static bool includeSystemDirsForTesting = true;
+
+  @visibleForTesting
+  static void resetForTesting() {
+    _installed = null;
+    _shellEnv = null;
+    _lastInstallationsReport = null;
+    includeSystemDirsForTesting = true;
+  }
 
   static String? _lookupEnvVar(
     Map<String, String> env,
@@ -1083,6 +1323,18 @@ abstract final class LocalAntigravity {
 
   static String _expandHome(String path, Map<String, String> env) =>
       KernelCliProbe.expandHome(path, env);
+
+  static String _candidateKey(String path, {required bool win}) =>
+      win ? path.toLowerCase() : path;
+
+  static String _resolveCanonicalPath(String path, {required bool win}) {
+    try {
+      final resolved = File(path).resolveSymbolicLinksSync();
+      return _candidateKey(p.normalize(resolved), win: win);
+    } on Object {
+      return _candidateKey(p.normalize(path), win: win);
+    }
+  }
 
   @visibleForTesting
   static List<String> candidatesForTesting(
@@ -1110,6 +1362,7 @@ abstract final class LocalAntigravity {
     bool? forceWindows,
     bool? forceMacOS,
     bool? forceLinux,
+    Map<String, int>? pathOrderOut,
   }) {
     final win = forceWindows ?? Platform.isWindows;
     final mac = forceMacOS ?? (!win && Platform.isMacOS);
@@ -1119,7 +1372,7 @@ abstract final class LocalAntigravity {
     final paths = <String>[];
     final seen = <String>{};
     void addCandidate(String candidate) {
-      final key = win ? candidate.toLowerCase() : candidate;
+      final key = _candidateKey(candidate, win: win);
       if (seen.add(key)) {
         paths.add(candidate);
       }
@@ -1127,10 +1380,16 @@ abstract final class LocalAntigravity {
 
     final pathVar = _readPathVar(env, win: win);
     final sep = win ? ';' : ':';
+    var pathIndex = 0;
     for (final dir in pathVar.split(sep)) {
       final trimmed = dir.trim();
       if (trimmed.isEmpty) continue;
-      addCandidate(win ? p.windows.join(trimmed, exe) : p.join(trimmed, exe));
+      final candidate = win
+          ? p.windows.join(trimmed, exe)
+          : p.join(trimmed, exe);
+      final key = _candidateKey(candidate, win: win);
+      pathOrderOut?.putIfAbsent(key, () => pathIndex++);
+      addCandidate(candidate);
     }
 
     if (home.isNotEmpty) {
@@ -1141,13 +1400,13 @@ abstract final class LocalAntigravity {
       addCandidate(join(home, '.gemini', 'bin', exe));
       addCandidate(join(home, '.antigravity', 'antigravity', 'bin', exe));
     }
-    if (mac) {
+    if (mac && includeSystemDirsForTesting) {
       addCandidate('/Applications/Gemini.app/Contents/Helpers/agy');
       addCandidate('/Applications/Antigravity.app/Contents/Resources/app/bin/agy');
       addCandidate('/opt/homebrew/bin/agy');
       addCandidate('/usr/local/bin/agy');
     }
-    if (linux) {
+    if (linux && includeSystemDirsForTesting) {
       addCandidate('/usr/local/bin/agy');
       addCandidate('/usr/bin/agy');
     }
@@ -1169,6 +1428,214 @@ abstract final class LocalAntigravity {
     return null;
   }
 
+  static List<String> _existingDistinctCandidates(
+    Map<String, String> env, {
+    bool? forceWindows,
+    bool? forceMacOS,
+    bool? forceLinux,
+  }) {
+    final win = forceWindows ?? Platform.isWindows;
+    final seenResolved = <String>{};
+    final result = <String>[];
+    for (final candidate in _candidates(
+      env,
+      forceWindows: forceWindows,
+      forceMacOS: forceMacOS,
+      forceLinux: forceLinux,
+    )) {
+      if (!File(candidate).existsSync()) continue;
+      final resolved = _resolveCanonicalPath(candidate, win: win);
+      if (seenResolved.add(resolved)) {
+        result.add(candidate);
+      }
+    }
+    return result;
+  }
+
+  static bool _isBetterCandidate(
+    ({AntigravityVersion? version, int candidateIndex}) candidate,
+    ({AntigravityVersion? version, int candidateIndex}) currentBest,
+  ) {
+    final cv = candidate.version;
+    final bv = currentBest.version;
+    if (cv != null && bv != null) {
+      final cmp = cv.compareTo(bv);
+      if (cmp != 0) return cmp > 0;
+      return candidate.candidateIndex < currentBest.candidateIndex;
+    }
+    if (cv != null && bv == null) return true;
+    if (cv == null && bv != null) return false;
+    return candidate.candidateIndex < currentBest.candidateIndex;
+  }
+
+  /// Inspects candidate `agy` installations (`PATH`, `~/.local/bin/agy`,
+  /// `~/.gemini/bin/agy`, `~/.antigravity/antigravity/bin/agy`, and any custom
+  /// [AntigravityPathSetting]), probes their versions, selects the newest
+  /// binary when no custom path is set, and reports duplicate/shadowed copies.
+  static Future<AntigravityInstallationsReport> detectInstallations({
+    Map<String, String>? environment,
+    Future<String?> Function(String executable, Map<String, String> env)?
+    versionProbe,
+    bool? forceWindows,
+    bool? forceMacOS,
+    bool? forceLinux,
+  }) async {
+    if (kIsWeb) {
+      return const AntigravityInstallationsReport(installations: []);
+    }
+    final env = environment ?? await ClaudeEnvironment.of();
+    if (environment == null) {
+      _shellEnv = env;
+    }
+    final win = forceWindows ?? Platform.isWindows;
+    final pathOrderByKey = <String, int>{};
+    final allCandidates = _candidates(
+      env,
+      forceWindows: forceWindows,
+      forceMacOS: forceMacOS,
+      forceLinux: forceLinux,
+      pathOrderOut: pathOrderByKey,
+    );
+
+    final configuredRaw = AntigravityPathSetting.current();
+    final expandedCustom =
+        (configuredRaw != null && configuredRaw.trim().isNotEmpty)
+        ? _expandHome(configuredRaw.trim(), env)
+        : null;
+    final customExists =
+        expandedCustom != null && File(expandedCustom).existsSync();
+    final configuredPathMissing = expandedCustom != null && !customExists;
+
+    final entries = <_CandidateSpec>[];
+    final byResolved = <String, _CandidateSpec>{};
+
+    if (customExists) {
+      final resolved = _resolveCanonicalPath(expandedCustom, win: win);
+      final order = pathOrderByKey[_candidateKey(expandedCustom, win: win)];
+      final spec = _CandidateSpec(
+        path: expandedCustom,
+        resolvedPath: resolved,
+        candidateIndex: -1,
+        isCustom: true,
+        inPath: order != null,
+        pathOrder: order,
+      );
+      entries.add(spec);
+      byResolved[resolved] = spec;
+    }
+
+    for (var i = 0; i < allCandidates.length; i++) {
+      final candidate = allCandidates[i];
+      if (!File(candidate).existsSync()) continue;
+      final resolved = _resolveCanonicalPath(candidate, win: win);
+      final order = pathOrderByKey[_candidateKey(candidate, win: win)];
+      final existing = byResolved[resolved];
+      if (existing != null) {
+        if (order != null) {
+          existing.inPath = true;
+          final prevOrder = existing.pathOrder;
+          if (prevOrder == null || order < prevOrder) {
+            existing.pathOrder = order;
+          }
+        }
+        continue;
+      }
+      final spec = _CandidateSpec(
+        path: candidate,
+        resolvedPath: resolved,
+        candidateIndex: i,
+        isCustom: false,
+        inPath: order != null,
+        pathOrder: order,
+      );
+      entries.add(spec);
+      byResolved[resolved] = spec;
+    }
+
+    final probe =
+        versionProbe ??
+        (String exe, Map<String, String> e) =>
+            _defaultVersionProbe(exe, e, forceWindows: win);
+
+    final rawVersions = await Future.wait([
+      for (final entry in entries) probe(entry.path, env),
+    ]);
+    final parsedVersions = [
+      for (final raw in rawVersions) AntigravityVersion.tryParse(raw),
+    ];
+
+    int? selectedIndex;
+    if (customExists) {
+      selectedIndex = 0;
+    } else if (!configuredPathMissing && entries.isNotEmpty) {
+      var bestIdx = 0;
+      for (var i = 1; i < entries.length; i++) {
+        if (_isBetterCandidate(
+          (version: parsedVersions[i], candidateIndex: entries[i].candidateIndex),
+          (
+            version: parsedVersions[bestIdx],
+            candidateIndex: entries[bestIdx].candidateIndex,
+          ),
+        )) {
+          bestIdx = i;
+        }
+      }
+      selectedIndex = bestIdx;
+    }
+
+    final selectedEntry = selectedIndex != null ? entries[selectedIndex] : null;
+    final installations = <AntigravityInstallation>[];
+    AntigravityInstallation? selected;
+
+    for (var i = 0; i < entries.length; i++) {
+      final entry = entries[i];
+      final isSelected = selectedIndex == i;
+      final shadowsSelected =
+          !isSelected &&
+          selectedEntry != null &&
+          entry.inPath &&
+          (selectedEntry.pathOrder == null ||
+              (entry.pathOrder != null &&
+                  entry.pathOrder! < selectedEntry.pathOrder!));
+      final inst = AntigravityInstallation(
+        path: entry.path,
+        resolvedPath: entry.resolvedPath,
+        rawVersion: rawVersions[i],
+        version: parsedVersions[i],
+        isCustom: entry.isCustom,
+        isSelected: isSelected,
+        inPath: entry.inPath,
+        shadowsSelected: shadowsSelected,
+      );
+      installations.add(inst);
+      if (isSelected) selected = inst;
+    }
+
+    final report = AntigravityInstallationsReport(
+      installations: List<AntigravityInstallation>.unmodifiable(installations),
+      selected: selected,
+      configuredPath: expandedCustom,
+      configuredPathMissing: configuredPathMissing,
+    );
+    _lastInstallationsReport = report;
+    return report;
+  }
+
+  static Future<String?> _resolvePreferredExecutable(
+    Map<String, String> env,
+  ) async {
+    final configured = AntigravityPathSetting.current();
+    if (configured != null) {
+      final expanded = _expandHome(configured, env);
+      return File(expanded).existsSync() ? expanded : null;
+    }
+    final candidates = _existingDistinctCandidates(env);
+    if (candidates.isEmpty) return null;
+    if (candidates.length == 1) return candidates.single;
+    final report = await detectInstallations(environment: env);
+    return report.selected?.path;
+  }
+
   /// Whether `agy` is installed on this machine.
   static bool installed() {
     if (kIsWeb) return false;
@@ -1187,7 +1654,7 @@ abstract final class LocalAntigravity {
     try {
       final env = await ClaudeEnvironment.of();
       _shellEnv = env;
-      final exe = _findExecutable(env);
+      final exe = await _resolvePreferredExecutable(env);
       _installed = exe != null;
       if (exe != null) {
         unawaited(_refreshModels(exe, env));
@@ -1206,7 +1673,7 @@ abstract final class LocalAntigravity {
     try {
       final env = _shellEnv ?? await ClaudeEnvironment.of();
       _shellEnv = env;
-      final exe = _findExecutable(env);
+      final exe = await _resolvePreferredExecutable(env);
       _installed = exe != null;
       if (exe == null) return;
       await _refreshModels(exe, env, force: force);
@@ -1273,15 +1740,125 @@ abstract final class LocalAntigravity {
     if (kIsWeb) return null;
     final env = await ClaudeEnvironment.of();
     _shellEnv = env;
-    final result = await KernelCliProbe.probeStatus(
-      configuredPath: AntigravityPathSetting.current(),
-      env: env,
-      autoFind: (e) => _findExecutable(e),
-      onFound: (exe, e) => unawaited(_refreshModels(exe, e)),
-    );
-    _installed = result is LocalClaudeFound;
-    return result;
+    final report = await detectInstallations(environment: env);
+    if (report.configuredPathMissing) {
+      _installed = false;
+      return LocalClaudeFailed('找不到可执行文件：${report.configuredPath}');
+    }
+    final selected = report.selected;
+    if (selected == null) {
+      _installed = false;
+      return const LocalClaudeMissing();
+    }
+    _installed = true;
+    unawaited(_refreshModels(selected.path, env));
+    return LocalClaudeFound(selected.path, selected.rawVersion);
   }
+
+  /// Executes `<exe> update` (without shell invocation) and refreshes the
+  /// resolved `agy` installation status and model catalog.
+  static Future<AntigravityCliUpdateResult> updateCli({
+    Duration timeout = const Duration(minutes: 3),
+    Future<ProcessResult> Function(
+      String executable,
+      List<String> arguments,
+      Map<String, String> environment,
+    )?
+    processRunner,
+    Future<String?> Function(String executable, Map<String, String> env)?
+    versionProbe,
+  }) async {
+    final cli = await locate();
+    final env = Map<String, String>.from(cli.environment);
+    if (processRunner == null) {
+      try {
+        env.addAll(await NetworkProxy.instance.environment());
+      } on Object {
+        // Ignore proxy resolution failures.
+      }
+    }
+    final probe = versionProbe ?? _defaultVersionProbe;
+    final previousVersion = await probe(cli.executable, env);
+
+    final ProcessResult result;
+    try {
+      result = await (processRunner ?? _runUpdateProcess)(
+        cli.executable,
+        const ['update'],
+        env,
+      ).timeout(timeout);
+    } on TimeoutException {
+      throw const ClaudeUnavailable('更新 Antigravity CLI 超时');
+    } on Object catch (error) {
+      if (error is ClaudeUnavailable) rethrow;
+      throw ClaudeUnavailable('更新 Antigravity CLI 失败', detail: '$error');
+    }
+
+    final stdoutText = '${result.stdout}'.trim();
+    final stderrText = '${result.stderr}'.trim();
+    if (result.exitCode != 0) {
+      final detail = [
+        if (stderrText.isNotEmpty) stderrText,
+        if (stdoutText.isNotEmpty) stdoutText,
+      ].join('\n');
+      throw ClaudeUnavailable(
+        '更新 Antigravity CLI 失败 (exit ${result.exitCode})',
+        detail: detail.isEmpty ? null : detail,
+      );
+    }
+
+    final refreshed = await detectInstallations(
+      environment: env,
+      versionProbe: versionProbe,
+    );
+    final selected = refreshed.selected;
+    final updatedStatus = refreshed.configuredPathMissing
+        ? LocalClaudeFailed('找不到可执行文件：${refreshed.configuredPath}')
+        : selected != null
+        ? LocalClaudeFound(selected.path, selected.rawVersion)
+        : const LocalClaudeMissing();
+    _installed = updatedStatus is LocalClaudeFound;
+    if (selected != null && processRunner == null) {
+      unawaited(_refreshModels(selected.path, env, force: true));
+    }
+    return AntigravityCliUpdateResult(
+      executable: cli.executable,
+      exitCode: result.exitCode,
+      stdout: stdoutText,
+      stderr: stderrText,
+      previousVersion: previousVersion,
+      status: updatedStatus,
+      report: refreshed,
+    );
+  }
+
+  static Future<String?> _defaultVersionProbe(
+    String executable,
+    Map<String, String> env, {
+    bool? forceWindows,
+  }) {
+    final win = forceWindows ?? Platform.isWindows;
+    return KernelCliProbe.probeVersion(
+      executable,
+      env,
+      throughShell:
+          win &&
+          const {'.cmd', '.bat'}.contains(p.extension(executable).toLowerCase()),
+      includeParentEnvironment: false,
+    );
+  }
+
+  static Future<ProcessResult> _runUpdateProcess(
+    String executable,
+    List<String> arguments,
+    Map<String, String> environment,
+  ) => Process.run(
+    executable,
+    arguments,
+    environment: environment,
+    includeParentEnvironment: false,
+    runInShell: false,
+  );
 
   /// Resolves the local `~/.gemini/antigravity-cli` data directory.
   static Future<String?> dataDirectory() async {
@@ -1308,7 +1885,7 @@ abstract final class LocalAntigravity {
       }
       return (executable: expanded, environment: env);
     }
-    final exe = _findExecutable(env);
+    final exe = await _resolvePreferredExecutable(env);
     if (exe == null) {
       throw const ClaudeUnavailable(
         '本机未找到 Antigravity CLI (agy)',

@@ -14374,7 +14374,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsKernelsKeywords =>
-      'kernel kernels cli startup path location prewarm keep alive antigravity codebuddy claude codex agy 内核 启动 位置 路径 预热 启动参数';
+      'kernel kernels cli startup path location prewarm keep alive antigravity codebuddy claude codex agy acp update retry retries nudge duplicate 内核 启动 位置 路径 预热 启动参数 更新 重复 重试 唤醒';
 
   @override
   String get kernelsSettingsDescription =>
@@ -14507,6 +14507,64 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get kernelsManageAccountsButton => 'Accounts…';
+
+  @override
+  String get kernelsUpdateButton => 'Update CLI';
+
+  @override
+  String get kernelsUpdatingButton => 'Updating…';
+
+  @override
+  String kernelsUpdateUpToDate(String version) {
+    return 'Antigravity CLI is up to date ($version).';
+  }
+
+  @override
+  String kernelsUpdateToVersion(String from, String to) {
+    return 'Updated Antigravity CLI: $from → $to.';
+  }
+
+  @override
+  String kernelsUpdateDone(String name) {
+    return '$name CLI updated.';
+  }
+
+  @override
+  String kernelsDuplicateBinariesNotice(String paths) {
+    return 'Duplicate or stale agy binaries found: $paths';
+  }
+
+  @override
+  String get kernelsDuplicateShadowHint =>
+      'Some copies appear earlier in PATH; consider removing stale copies.';
+
+  @override
+  String get kernelsAcpBackendLabel => 'Experimental ACP Backend (agy acp)';
+
+  @override
+  String get kernelsAcpBackendDescription =>
+      'Launch Antigravity sessions via experimental `agy acp --stdio` JSON-RPC transport instead of `stream-json` (takes effect on new sessions).';
+
+  @override
+  String get kernelsMaxApiRetriesLabel => 'Model API Max Retries';
+
+  @override
+  String get kernelsMaxApiRetriesDescription =>
+      'Overrides `AGY_CLI_MODEL_API_MAX_RETRIES` for new Antigravity processes. Leave empty for the CLI default.';
+
+  @override
+  String get kernelsBgIdleNudgeLabel => 'Background Task Idle Nudge (s)';
+
+  @override
+  String get kernelsBgIdleNudgeDescription =>
+      'Overrides `AGY_CLI_BACKGROUND_TASK_IDLE_NUDGE_SECONDS` before nudging idle background tasks. Leave empty for the CLI default.';
+
+  @override
+  String get kernelsCliDefaultHint => 'CLI default';
+
+  @override
+  String get kernelsInvalidNonNegativeInt =>
+      'Enter a non-negative whole number, or leave empty for CLI default.';
 
   @override
   String get composerManageKernels => 'Manage Kernels…';

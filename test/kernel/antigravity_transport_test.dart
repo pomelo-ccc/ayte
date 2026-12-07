@@ -9,6 +9,7 @@ import 'package:baocode/chat/panels/context_usage_panel.dart';
 import 'package:baocode/chat/session_links.dart';
 import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/antigravity/antigravity_account_models.dart';
+import 'package:baocode/kernel/antigravity/antigravity_accounts.dart';
 import 'package:baocode/kernel/antigravity/antigravity_cli.dart';
 import 'package:baocode/kernel/antigravity/antigravity_transport.dart';
 import 'package:baocode/kernel/claude_code/claude_code_kernel.dart';
@@ -21,6 +22,7 @@ import 'package:baocode/kernel/commit_attribution.dart';
 import 'package:baocode/kernel/extension_switches.dart';
 import 'package:baocode/kernel/kernel_event.dart';
 import 'package:baocode/kernel/kernel_registry.dart';
+import 'package:baocode/kernel/kernel_settings.dart';
 import 'package:baocode/kernel/kernel_types.dart';
 import 'package:baocode/models/model_providers.dart';
 import 'package:baocode/platform/data_dir.dart';
@@ -4682,6 +4684,822 @@ Future<void> main(List<String> args) async {
         );
         expect(u2Index, greaterThan(0));
         expect(a2Index, greaterThan(u2Index));
+      },
+    );
+  });
+
+  group('AntigravityTransport agy 1.5.14-1.5.25 parity', () {
+    test('edit_file with Edits maps to MultiEdit with structuredPatch hunks while single edit_file keeps Edit', () {
+      final multi = AntigravityTransport.mapTool(
+        'edit_file',
+        {
+          'Path': '"/ws/lib/sample.dart"',
+          'Edits': [
+            {
+              'Target': 'final oldOne = 1;',
+              'Replacement': 'final newOne = 2;',
+              'StartLine': 10,
+            },
+            '{"Target":"lineA","Replacement":"lineB\\nlineC","StartLine":25}',
+          ],
+        },
+        'Applied 2 edits',
+      );
+      expect(multi.name, 'MultiEdit');
+      expect(multi.input, {
+        'file_path': '/ws/lib/sample.dart',
+        'edits': [
+          {'old_string': 'final oldOne = 1;', 'new_string': 'final newOne = 2;'},
+          {'old_string': 'lineA', 'new_string': 'lineB\nlineC'},
+        ],
+      });
+      final patch =
+          (multi.structuredResult?['structuredPatch'] as List?)
+              ?.cast<Map<String, Object?>>();
+      expect(multi.structuredResult?['filePath'], '/ws/lib/sample.dart');
+      expect(patch, hasLength(2));
+      expect(patch![0]['oldStart'], 10);
+      expect(patch[0]['lines'], ['-final oldOne = 1;', '+final newOne = 2;']);
+      expect(patch[1]['oldStart'], 25);
+      expect(patch[1]['lines'], ['-lineA', '+lineB', '+lineC']);
+
+      // Verify ClaudeTranslator renders CodeDiffItem and FileEdited stats.
+      final events = <KernelEvent>[];
+      var seq = 0;
+      final translator = ClaudeTranslator(
+        emit: events.add,
+        nextSeq: () => ++seq,
+      );
+      translator.translate({
+        'type': 'assistant',
+        'message': {
+          'id': 'm-multi',
+          'role': 'assistant',
+          'content': [
+            {
+              'type': 'tool_use',
+              'id': 'tu-multi',
+              'name': multi.name,
+              'input': multi.input,
+            },
+          ],
+        },
+      });
+      translator.translate({
+        'type': 'user',
+        'message': {
+          'role': 'user',
+          'content': [
+            {
+              'type': 'tool_result',
+              'tool_use_id': 'tu-multi',
+              'content': 'Applied 2 edits',
+              'is_error': false,
+            },
+          ],
+        },
+        'tool_use_result': multi.structuredResult,
+      });
+
+      final diff = events
+          .whereType<ItemUpserted>()
+          .map((e) => e.item)
+          .whereType<CodeDiffItem>()
+          .last;
+      expect(diff.fileName, 'sample.dart');
+      expect(diff.added, 3);
+      expect(diff.removed, 2);
+
+      // Single edit_file (or empty Edits list) continues mapping to Edit.
+      final single = AntigravityTransport.mapTool(
+        'edit_file',
+        {
+          'Path': '"/ws/lib/sample.dart"',
+          'Target': '"foo"',
+          'Replacement': '"bar"',
+          'Edits': const <Object?>[],
+        },
+        'Updated',
+      );
+      expect(single.name, 'Edit');
+      expect(single.input, {
+        'file_path': '/ws/lib/sample.dart',
+        'old_string': 'foo',
+        'new_string': 'bar',
+      });
+    });
+
+    test('write_file with Append: true uses update + structuredPatch rather than create', () {
+      final appended = AntigravityTransport.mapTool(
+        'write_file',
+        {
+          'Path': '"/ws/notes.md"',
+          'Content': '"alpha\\nbeta"',
+          'Append': 'true',
+        },
+        'Appended to /ws/notes.md',
+      );
+      expect(appended.name, 'Write');
+      expect(appended.input['append'], isTrue);
+      expect(appended.structuredResult, isNotNull);
+      expect(appended.structuredResult!['type'], 'update');
+      expect(appended.structuredResult!['type'], isNot('create'));
+      final patch = appended.structuredResult!['structuredPatch'] as List;
+      expect(patch, hasLength(1));
+      expect((patch.single as Map)['lines'], ['+alpha', '+beta']);
+
+      // Empty append omits structuredResult instead of emitting type=create.
+      final emptyAppend = AntigravityTransport.mapTool(
+        'write_file',
+        {'Path': '"/ws/notes.md"', 'Content': '""', 'Append': true},
+        '',
+      );
+      expect(emptyAppend.structuredResult, isNull);
+
+      // Regular write_file still emits type=create.
+      final created = AntigravityTransport.mapTool(
+        'write_file',
+        {'Path': '"/ws/new.md"', 'Content': '"hello"'},
+        'Wrote file',
+      );
+      expect(created.structuredResult?['type'], 'create');
+
+      // Feed Append result to ClaudeTranslator: FileEdited.original must NOT
+      // mark an existing file as created (OriginalText(null)).
+      final events = <KernelEvent>[];
+      var seq = 0;
+      final translator = ClaudeTranslator(
+        emit: events.add,
+        nextSeq: () => ++seq,
+      );
+      translator.translate({
+        'type': 'assistant',
+        'message': {
+          'id': 'm-append',
+          'role': 'assistant',
+          'content': [
+            {
+              'type': 'tool_use',
+              'id': 'tu-append',
+              'name': appended.name,
+              'input': appended.input,
+            },
+          ],
+        },
+      });
+      translator.translate({
+        'type': 'user',
+        'message': {
+          'role': 'user',
+          'content': [
+            {
+              'type': 'tool_result',
+              'tool_use_id': 'tu-append',
+              'content': 'Appended',
+              'is_error': false,
+            },
+          ],
+        },
+        'tool_use_result': appended.structuredResult,
+      });
+
+      final fileEdited = events.whereType<FileEdited>().single;
+      expect(fileEdited.change.added, 2);
+      expect(fileEdited.change.removed, 0);
+      expect(fileEdited.original, isNull);
+    });
+
+    test('run_workflow maps to Workflow matching ClaudeTranslator._workflowTitle', () {
+      final byDesc = AntigravityTransport.mapTool(
+        'run_workflow',
+        {
+          'Description': '"Review PR files"',
+          'ScriptPath': '"/ws/workflows/review_pr.py"',
+          'Args': '{"pr":42}',
+          'Cwd': '"/ws"',
+        },
+        '',
+      );
+      expect(byDesc.name, 'Workflow');
+      expect(byDesc.input, {
+        'name': 'Review PR files',
+        'script': '/ws/workflows/review_pr.py',
+        'args': {'pr': 42},
+        'cwd': '/ws',
+      });
+
+      final byPath = AntigravityTransport.mapTool(
+        'run_workflow',
+        {'ScriptPath': '"/ws/workflows/audit_deps.py"'},
+        '',
+      );
+      expect(byPath.name, 'Workflow');
+      expect(byPath.input['name'], 'audit_deps.py');
+      expect(byPath.input['script'], '/ws/workflows/audit_deps.py');
+
+      // Inline script without Description leaves name unset so
+      // ClaudeTranslator._workflowTitle extracts script's description meta.
+      final inline = AntigravityTransport.mapTool(
+        'run_workflow',
+        {'Script': '"# meta: { description: \'Inline Sweep\' }\\nagent()"'},
+        '',
+      );
+      expect(inline.name, 'Workflow');
+      expect(inline.input.containsKey('name'), isFalse);
+
+      final items = <ChatItem>[];
+      var seq = 0;
+      final translator = ClaudeTranslator(
+        emit: (e) {
+          if (e is ItemUpserted) items.add(e.item);
+        },
+        nextSeq: () => ++seq,
+      );
+      translator.translate({
+        'type': 'assistant',
+        'message': {
+          'id': 'm-wf',
+          'role': 'assistant',
+          'content': [
+            {
+              'type': 'tool_use',
+              'id': 'tu-wf',
+              'name': inline.name,
+              'input': inline.input,
+            },
+          ],
+        },
+      });
+      final card = items.whereType<AgentItem>().last;
+      expect(card.agentType, ClaudeTranslator.workflowAgentType);
+      expect(card.description, 'Inline Sweep');
+    });
+
+    test('maps swarm, board, subagent, schedule, ask_question, resource, and MCP tools cleanly without JSON noise', () {
+      final swarmAdd = AntigravityTransport.mapTool(
+        'swarm',
+        {
+          'action': '"add"',
+          'name': '"verifier"',
+          'model': '"gemini-4-neon"',
+          'workspace': '"share"',
+          'brief': '"Verify transport changes"',
+        },
+        '',
+      );
+      expect(swarmAdd.name, 'Swarm');
+      expect(swarmAdd.input['summary'], 'add verifier [gemini-4-neon] (share)');
+
+      final swarmStatusOut = AntigravityTransport.cleanToolOutput(
+        'swarm',
+        '{"members":{"verifier":{"state":"waiting","model":"gemini-4-neon"}}}',
+      );
+      expect(swarmStatusOut, '- @verifier: waiting (gemini-4-neon)');
+
+      final postMsg = AntigravityTransport.mapTool(
+        'post_message',
+        {'text': '"@coordinator [done] Finished edits"', 'channel': '"dev"'},
+        '',
+      );
+      expect(postMsg.name, 'PostMessage');
+      expect(postMsg.input['summary'], '#dev: @coordinator [done] Finished edits');
+      expect(
+        AntigravityTransport.cleanToolOutput(
+          'post_message',
+          '{"status":"posted","seq":11}',
+        ),
+        'Posted #11',
+      );
+
+      final readBoard = AntigravityTransport.mapTool(
+        'read_board',
+        {'since': '4', 'limit': '20'},
+        '',
+      );
+      expect(readBoard.name, 'ReadBoard');
+      expect(readBoard.input['summary'], 'since #4 · limit 20');
+      expect(
+        AntigravityTransport.cleanToolOutput(
+          'read_board',
+          '{"messages":[{"seq":5,"agent":"coordinator","text":"Check tests"}],"head":5}',
+        ),
+        '#5 @coordinator: Check tests',
+      );
+      expect(
+        AntigravityTransport.cleanToolOutput(
+          'read_board',
+          '{"messages":[],"head":5}',
+        ),
+        'No messages (head #5).',
+      );
+
+      final swarmWait = AntigravityTransport.mapTool(
+        'swarm_wait',
+        {'since': '7', 'mentions_only': 'false'},
+        '',
+      );
+      expect(swarmWait.name, 'SwarmWait');
+      expect(swarmWait.input['summary'], 'since #7 · all messages');
+
+      final sendMsg = AntigravityTransport.mapTool(
+        'send_message',
+        {'Recipient': '"sub-1"', 'Message': '"Please check lint"'},
+        '',
+      );
+      expect(sendMsg.name, 'SendMessage');
+      expect(sendMsg.input['recipient'], 'sub-1');
+      expect(sendMsg.input['message'], 'Please check lint');
+
+      final manageSub = AntigravityTransport.mapTool(
+        'manage_subagents',
+        {'Action': '"kill"', 'ConversationIds': '["sub-1","sub-2"]'},
+        '',
+      );
+      expect(manageSub.name, 'ManageSubagents');
+      expect(manageSub.input['summary'], 'kill (sub-1, sub-2)');
+      expect(
+        AntigravityTransport.cleanToolOutput(
+          'manage_subagents',
+          '{"subagents":[{"id":"sub-1","status":"running"}]}',
+        ),
+        '- sub-1 (running)',
+      );
+
+      final defineSub = AntigravityTransport.mapTool(
+        'define_subagent',
+        {
+          'Name': '"auditor"',
+          'Model': '"gemini-4-neon"',
+          'SystemPrompt': '"Check invariants"',
+          'enable_mcp_tools': 'true',
+        },
+        '',
+      );
+      expect(defineSub.name, 'DefineSubagent');
+      expect(defineSub.input['summary'], 'auditor (gemini-4-neon)');
+      expect(defineSub.input['enable_mcp_tools'], isTrue);
+
+      final sched = AntigravityTransport.mapTool(
+        'schedule',
+        {'DurationSeconds': '300', 'Prompt': '"Poll build"', 'IsDaemon': 'true'},
+        '',
+      );
+      expect(sched.name, 'Schedule');
+      expect(sched.input['summary'], 'in 300s (daemon) · Poll build');
+      expect(
+        AntigravityTransport.cleanToolOutput(
+          'schedule',
+          '{"status":"scheduled","task_id":"timer-9"}',
+        ),
+        'status: scheduled\ntask_id: timer-9',
+      );
+
+      final askCleaned = AntigravityTransport.cleanToolOutput(
+        'ask_question',
+        '{"answers":{"Framework?":"Flutter"}}',
+      );
+      expect(askCleaned, '"Framework?"="Flutter"');
+      final ask = AntigravityTransport.mapTool(
+        'ask_question',
+        {
+          'questions': [
+            {
+              'question': 'Framework?',
+              'header': 'Stack',
+              'options': ['Flutter', 'React'],
+              'is_multi_select': true,
+            },
+          ],
+        },
+        askCleaned,
+      );
+      expect(ask.name, 'AskUserQuestion');
+      expect(ask.input['questions'], [
+        {
+          'question': 'Framework?',
+          'header': 'Stack',
+          'options': [
+            {'label': 'Flutter'},
+            {'label': 'React'},
+          ],
+          'multiSelect': true,
+        },
+      ]);
+      expect(ask.structuredResult, {
+        'answers': {'Framework?': 'Flutter'},
+      });
+
+      final listRes = AntigravityTransport.mapTool(
+        'list_resources',
+        {'ServerName': '"github"'},
+        '',
+      );
+      expect(listRes.name, 'ListResources');
+      expect(listRes.input['summary'], 'github');
+      expect(
+        AntigravityTransport.cleanToolOutput(
+          'list_resources',
+          '{"resources":[{"uri":"github://repo/readme","name":"README","mimeType":"text/markdown"}]}',
+        ),
+        '- github://repo/readme (README) [text/markdown]',
+      );
+
+      final readRes = AntigravityTransport.mapTool(
+        'read_resource',
+        {'ServerName': '"github"', 'Uri': '"github://repo/readme"'},
+        '',
+      );
+      expect(readRes.name, 'ReadResource');
+      expect(readRes.input['summary'], 'github://repo/readme');
+      expect(
+        AntigravityTransport.cleanToolOutput(
+          'read_resource',
+          '{"contents":[{"uri":"github://repo/readme","text":"# Hello"}]}',
+        ),
+        '# Hello',
+      );
+
+      // General MCP normalization handles external eager/prefixed server tools.
+      expect(
+        AntigravityTransport.normalizeMcpToolName(
+          'mcp_github_list_prs',
+          serverName: 'github',
+        ),
+        'mcp__github__list_prs',
+      );
+      expect(
+        AntigravityTransport.mapTool(
+          'call_mcp_tool',
+          {'ServerName': '"github"', 'ToolName': '"github:get_issue"'},
+          '',
+        ).name,
+        'mcp__github__get_issue',
+      );
+    });
+
+    test('buildProcessEnvironment validates and forwards AGY_CLI_MODEL_API_MAX_RETRIES and AGY_CLI_BACKGROUND_TASK_IDLE_NUDGE_SECONDS', () {
+      final env = AntigravityTransport.buildProcessEnvironment(
+        baseEnvironment: const {
+          'PATH': '/usr/bin',
+          'AGY_CLI_MODEL_API_MAX_RETRIES': '2',
+        },
+        model: 'gemini-4-neon',
+        maxContextTokens: 256000,
+        extraEnv: const {
+          'AGY_CLI_MODEL_API_MAX_RETRIES': ' 6 ',
+          'AGY_CLI_BACKGROUND_TASK_IDLE_NUDGE_SECONDS': '0',
+        },
+      );
+      expect(env['AGY_CLI_MODEL_API_MAX_RETRIES'], '6');
+      expect(env['AGY_CLI_BACKGROUND_TASK_IDLE_NUDGE_SECONDS'], '0');
+
+      final stripped = AntigravityTransport.buildProcessEnvironment(
+        baseEnvironment: const {
+          'AGY_CLI_MODEL_API_MAX_RETRIES': '3',
+          'AGY_CLI_BACKGROUND_TASK_IDLE_NUDGE_SECONDS': '45',
+        },
+        model: 'gemini-4-neon',
+        maxContextTokens: 256000,
+        extraEnv: const {
+          'AGY_CLI_MODEL_API_MAX_RETRIES': '',
+          'AGY_CLI_BACKGROUND_TASK_IDLE_NUDGE_SECONDS': '-5',
+        },
+      );
+      expect(stripped.containsKey('AGY_CLI_MODEL_API_MAX_RETRIES'), isFalse);
+      expect(
+        stripped.containsKey('AGY_CLI_BACKGROUND_TASK_IDLE_NUDGE_SECONDS'),
+        isFalse,
+      );
+    });
+
+    test(
+      'surfaces error_reason, served_model fallback notices, run_workflow completion, and forwards ClaudeLaunch.env end-to-end',
+      () async {
+        final tmp = await Directory.systemTemp.createTemp('agy_1525_runtime_');
+        addTearDown(() => _deleteWithRetry(tmp));
+
+        final fakeAgy = FakeCliExecutable.create(
+          tmp,
+          name: 'fake_agy_1525',
+          dartBody: r'''
+Future<void> main(List<String> args) async {
+  var turn = 0;
+  await for (final line in stdin.transform(utf8.decoder).transform(const LineSplitter())) {
+    if (line.trim().isEmpty) continue;
+    turn++;
+    stdout.writeln(jsonEncode({'event': 'init', 'conversation_id': 'conv-1525'}));
+    if (turn == 1) {
+      stdout.writeln(jsonEncode({
+        'event': 'step_update',
+        'step_update': {
+          'step_index': 0,
+          'step_type': 'tool',
+          'state': 'RUNNING',
+          'served_model': 'gemini-4-neon',
+          'fallback_reason': 'capacity_fallback',
+          'tool_info': {
+            'name': 'run_workflow',
+            'parameters': {'ScriptPath': '"/ws/check.py"'},
+            'output': '',
+          },
+        },
+      }));
+      stdout.writeln(jsonEncode({
+        'event': 'step_update',
+        'step_update': {
+          'step_index': 0,
+          'step_type': 'tool',
+          'state': 'DONE',
+          'served_model': 'gemini-4-neon',
+          'fallback_reason': 'capacity_fallback',
+          'tool_info': {
+            'name': 'run_workflow',
+            'parameters': {'ScriptPath': '"/ws/check.py"'},
+            'output': 'Workflow passed all checks',
+          },
+        },
+      }));
+      final retries = Platform.environment['AGY_CLI_MODEL_API_MAX_RETRIES'];
+      final nudge = Platform.environment['AGY_CLI_BACKGROUND_TASK_IDLE_NUDGE_SECONDS'];
+      stdout.writeln(jsonEncode({
+        'event': 'result',
+        'result': {
+          'conversation_id': 'conv-1525',
+          'status': 'SUCCESS',
+          'served_model': 'gemini-4-neon',
+          'response': 'retries=$retries nudge=$nudge',
+        },
+      }));
+    } else {
+      stdout.writeln(jsonEncode({
+        'event': 'system',
+        'content': 'Rate tier degraded',
+        'level': 'warning',
+      }));
+      stdout.writeln(jsonEncode({
+        'event': 'result',
+        'result': {
+          'conversation_id': 'conv-1525',
+          'status': 'ERROR',
+          'error': 'Model call aborted',
+          'error_reason': 'model_overloaded',
+          'served_model': 'claude-opus-4-6-thinking',
+        },
+      }));
+    }
+    await stdout.flush();
+  }
+}
+''',
+        );
+
+        final transport = AntigravityTransport.forTesting(
+          executable: fakeAgy.executablePath,
+          environment: {'HOME': tmp.path},
+          launch: ClaudeLaunch(
+            cwd: tmp.path,
+            model: 'claude-opus-4-6-thinking@antigravity-cli',
+            persist: false,
+            env: const {
+              'AGY_CLI_MODEL_API_MAX_RETRIES': '5',
+              'AGY_CLI_BACKGROUND_TASK_IDLE_NUDGE_SECONDS': '120',
+            },
+          ),
+        );
+        addTearDown(() async {
+          transport.close();
+          await transport.exited;
+        });
+
+        final rawMessages = <Map<String, Object?>>[];
+        final translatedEvents = <KernelEvent>[];
+        var seq = 0;
+        final translator = ClaudeTranslator(
+          emit: translatedEvents.add,
+          nextSeq: () => ++seq,
+        );
+        var idleCount = 0;
+        final sub = transport.messages.listen((m) {
+          rawMessages.add(m);
+          translator.translate(m);
+          if (m['type'] == 'system' &&
+              m['subtype'] == 'session_state_changed' &&
+              m['state'] == 'idle') {
+            idleCount++;
+          }
+        });
+        addTearDown(sub.cancel);
+
+        // Turn 1: fallback warning + Workflow live completion + env propagation.
+        transport.write({
+          'type': 'user',
+          'uuid': 'u1',
+          'message': {'role': 'user', 'content': 'run checks'},
+        });
+        while (idleCount < 1) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+
+        final r1 = rawMessages.where((m) => m['type'] == 'result').first;
+        expect(r1['result'], 'retries=5 nudge=120');
+        expect(r1['served_model'], 'gemini-4-neon');
+        expect((r1['modelUsage'] as Map).keys, ['gemini-4-neon']);
+
+        final notices = translatedEvents
+            .whereType<ItemUpserted>()
+            .map((e) => e.item)
+            .whereType<NoticeItem>()
+            .toList();
+        expect(notices, hasLength(1));
+        expect(notices.single.kind, NoticeKind.warning);
+        expect(notices.single.text, contains('gemini-4-neon'));
+        expect(notices.single.text, contains('capacity_fallback'));
+
+        final workflowAgents = translatedEvents
+            .whereType<ItemUpserted>()
+            .map((e) => e.item)
+            .whereType<AgentItem>()
+            .where((a) => a.agentType == ClaudeTranslator.workflowAgentType)
+            .toList();
+        expect(workflowAgents, isNotEmpty);
+        expect(workflowAgents.last.description, 'check.py');
+        expect(workflowAgents.last.status, CommandStatus.succeeded);
+
+        // Turn 2: system warning + error_reason surfaced in error result.
+        transport.write({
+          'type': 'user',
+          'uuid': 'u2',
+          'message': {'role': 'user', 'content': 'fail turn'},
+        });
+        while (idleCount < 2) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+
+        final r2 = rawMessages.where((m) => m['type'] == 'result').last;
+        expect(r2['is_error'], isTrue);
+        expect(r2['error_reason'], 'model_overloaded');
+        expect(r2['result'], 'Model call aborted (model_overloaded)');
+
+        final warnNotices = translatedEvents
+            .whereType<ItemUpserted>()
+            .map((e) => e.item)
+            .whereType<NoticeItem>()
+            .map((n) => n.text)
+            .toList();
+        expect(warnNotices, contains('Rate tier degraded'));
+      },
+    );
+
+    test(
+      'registerPeerRuntime composes KernelRuntime counts, stopAll, and AntigravityAccounts.onActiveAccountSwitched without clobbering',
+      () async {
+        final previousSwitchHook = AntigravityAccounts.onActiveAccountSwitched;
+        AntigravityAccounts.onActiveAccountSwitched = null;
+        addTearDown(() {
+          AntigravityTransport.unregisterPeerRuntimeForTesting('fake-acp');
+          AntigravityTransport.unregisterPeerRuntimeForTesting('fake-extra');
+          AntigravityAccounts.onActiveAccountSwitched = previousSwitchHook;
+        });
+
+        final tmp = await Directory.systemTemp.createTemp('agy_peer_rt_');
+        addTearDown(() => _deleteWithRetry(tmp));
+
+        final fakeAgy = FakeCliExecutable.create(
+          tmp,
+          name: 'fake_agy_peer_rt',
+          dartBody: r'''
+Future<void> main(List<String> args) async {
+  await for (final line in stdin.transform(utf8.decoder).transform(const LineSplitter())) {
+    if (line.trim().isEmpty) continue;
+    stdout.writeln(jsonEncode({'event': 'init', 'conversation_id': 'conv-peer'}));
+    stdout.writeln(jsonEncode({
+      'event': 'step_update',
+      'step_update': {
+        'step_index': 0,
+        'step_type': 'agent_response',
+        'state': 'DONE',
+        'text_delta': 'pid=$pid',
+      },
+    }));
+    stdout.writeln(jsonEncode({
+      'event': 'result',
+      'result': {'conversation_id': 'conv-peer', 'status': 'SUCCESS', 'response': 'pid=$pid'},
+    }));
+    await stdout.flush();
+  }
+}
+''',
+        );
+
+        var peerCount = 2;
+        var peerStops = 0;
+        var peerSwitches = 0;
+        var asyncSwitchCompleted = false;
+        AntigravityTransport.registerPeerRuntime(
+          id: 'fake-acp',
+          activeCount: () => peerCount,
+          stopAll: () async {
+            await Future<void>.delayed(const Duration(milliseconds: 20));
+            peerStops++;
+            peerCount = 0;
+          },
+          onAccountSwitched: () async {
+            await Future<void>.delayed(const Duration(milliseconds: 20));
+            peerSwitches++;
+            asyncSwitchCompleted = true;
+          },
+        );
+        final hookAfterPeer = AntigravityAccounts.onActiveAccountSwitched;
+        expect(hookAfterPeer, isNotNull);
+
+        var extraCount = 1;
+        var syncSwitches = 0;
+        AntigravityTransport.registerPeerRuntime(
+          id: 'fake-extra',
+          activeCount: () => extraCount,
+          stopAll: () async {
+            extraCount = 0;
+          },
+          onAccountSwitched: () {
+            syncSwitches++;
+          },
+        );
+        expect(AntigravityAccounts.onActiveAccountSwitched, equals(hookAfterPeer));
+
+        // Constructing and starting a stream-json transport preserves registered peers.
+        final transport = AntigravityTransport.forTesting(
+          executable: fakeAgy.executablePath,
+          environment: {'HOME': tmp.path},
+          launch: ClaudeLaunch(cwd: tmp.path, persist: false),
+        );
+        addTearDown(() async {
+          transport.close();
+          await transport.exited;
+        });
+
+        var idleCount = 0;
+        final pidsSeen = <String>[];
+        final sub = transport.messages.listen((m) {
+          if (m['type'] == 'system' &&
+              m['subtype'] == 'session_state_changed' &&
+              m['state'] == 'idle') {
+            idleCount++;
+          } else if (m['type'] == 'result') {
+            pidsSeen.add('${m['result']}');
+          }
+        });
+        addTearDown(sub.cancel);
+
+        // Constructed (not yet spawned): count reflects peers only (2 + 1).
+        expect(KernelRuntime.instance.activeCount(antigravityBuiltinProviderId), 3);
+
+        // Turn 1 spawns own `agy` process -> composite activeCount becomes 1 + 2 + 1 = 4.
+        transport.write({
+          'type': 'user',
+          'uuid': 'u-peer-1',
+          'message': {'role': 'user', 'content': 'turn 1'},
+        });
+        while (idleCount < 1) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+        expect(KernelRuntime.instance.activeCount(antigravityBuiltinProviderId), 4);
+        expect(AntigravityAccounts.onActiveAccountSwitched, equals(hookAfterPeer));
+
+        // Firing the composite account switch hook recycles idle own transport AND notifies all peers.
+        final dummyAccount = AntigravityAccount(
+          id: 'acc-1',
+          email: 'user@example.com',
+          token: const AntigravityTokenData(
+            accessToken: 'at',
+            refreshToken: 'rt',
+            expiresIn: 3600,
+            expiryTimestamp: 9999999999,
+          ),
+          createdAt: 1700000000,
+          lastUsed: 1700000000,
+        );
+        await AntigravityAccounts.onActiveAccountSwitched!.call(dummyAccount);
+        expect(peerSwitches, 1);
+        expect(asyncSwitchCompleted, isTrue);
+        expect(syncSwitches, 1);
+
+        // Turn 2 must respawn a fresh PID because account switch stopped the idle process.
+        transport.write({
+          'type': 'user',
+          'uuid': 'u-peer-2',
+          'message': {'role': 'user', 'content': 'turn 2'},
+        });
+        while (idleCount < 2) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+        expect(pidsSeen, hasLength(2));
+        expect(pidsSeen[1], isNot(pidsSeen[0]));
+        expect(KernelRuntime.instance.activeCount(antigravityBuiltinProviderId), 4);
+
+        // Calling KernelRuntime.stopKernel awaits both own stop AND all peer stopAll callbacks.
+        await KernelRuntime.instance.stopKernel(antigravityBuiltinProviderId);
+        expect(peerStops, 1);
+        expect(KernelRuntime.instance.activeCount(antigravityBuiltinProviderId), 0);
       },
     );
   });
