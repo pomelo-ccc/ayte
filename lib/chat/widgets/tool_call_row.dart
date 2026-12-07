@@ -5,7 +5,6 @@ import 'package:flutter_svg/flutter_svg.dart';
 
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
-import '../../theme/wb_motion.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import '../chat_models.dart';
 import '../floating/hover_tooltip.dart';
@@ -228,7 +227,7 @@ class ToolCallRow extends StatelessWidget {
       return themeColors['charts.green'];
     }
     if (todos.any((t) => t.status == 'in_progress')) {
-      return themeColors['charts.blue'];
+      return AppColors.accent;
     }
     return AppColors.textMuted;
   }
@@ -317,57 +316,19 @@ class _QuestionAnswers extends StatelessWidget {
   }
 }
 
-/// Linear progress bar shared by [TodoPanel] and expanded inline todo cards.
-class TodoProgressBar extends StatelessWidget {
-  const TodoProgressBar({
-    super.key,
-    required this.progress,
-    required this.completed,
-    this.height = 3.0,
-  });
-
-  final double progress;
-  final bool completed;
-  final double height;
-
-  @override
-  Widget build(BuildContext context) {
-    final dark = themeColors.dark;
-    final fill = completed
-        ? themeColors['charts.green']
-        : themeColors['charts.blue'];
-    final track = AppColors.text.withValues(alpha: dark ? 0.09 : 0.07);
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(99),
-      child: Container(
-        height: height,
-        width: double.infinity,
-        color: track,
-        alignment: Alignment.centerLeft,
-        child: TweenAnimationBuilder<double>(
-          tween: Tween<double>(end: progress.clamp(0.0, 1.0)),
-          duration: WbMotion.durationExpand,
-          curve: WbMotion.collapseContent,
-          builder: (context, value, _) => FractionallySizedBox(
-            widthFactor: value,
-            heightFactor: 1,
-            child: AnimatedContainer(
-              duration: WbMotion.durationFast,
-              decoration: BoxDecoration(
-                color: fill,
-                borderRadius: BorderRadius.circular(99),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
+/// Soft borderless surface color derived from the active workbench theme,
+/// giving todo containers a quiet tonal layer on both light and dark themes.
+Color todoPanelSurfaceColor() {
+  final dark = themeColors.dark;
+  return Color.alphaBlend(
+    AppColors.text.withValues(alpha: dark ? 0.055 : 0.042),
+    AppColors.code,
+  );
 }
 
-/// Visual checklist of [TodoItem] rows with distinct active-step highlighting,
-/// crisp status icons, and readable completion styling, shared by [TodoPanel]
-/// and expanded inline [ToolCallRow] cards.
+/// Visual checklist of [TodoItem] rows with calm monochrome/theme typography
+/// hierarchy, crisp status icons, and borderless spacing, shared by
+/// [TodoPanel] and expanded inline [ToolCallRow] cards.
 class TodoChecklist extends StatelessWidget {
   const TodoChecklist({super.key, required this.todos, this.compact = false});
 
@@ -376,14 +337,13 @@ class TodoChecklist extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final dark = themeColors.dark;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: [
         for (final (i, todo) in todos.indexed) ...[
-          if (i > 0) SizedBox(height: compact ? 2 : 3),
-          _TodoChecklistRow(todo: todo, compact: compact, dark: dark),
+          if (i > 0) SizedBox(height: compact ? 7 : 8),
+          _TodoChecklistRow(todo: todo, compact: compact),
         ],
       ],
     );
@@ -391,77 +351,54 @@ class TodoChecklist extends StatelessWidget {
 }
 
 class _TodoChecklistRow extends StatelessWidget {
-  const _TodoChecklistRow({
-    required this.todo,
-    required this.compact,
-    required this.dark,
-  });
+  const _TodoChecklistRow({required this.todo, required this.compact});
 
   final TodoItem todo;
   final bool compact;
-  final bool dark;
 
   @override
   Widget build(BuildContext context) {
     final done = todo.status == 'completed';
     final doing = todo.status == 'in_progress';
-    final accent = themeColors['charts.blue'];
     final (icon, iconColor) = switch (todo.status) {
-      'completed' => (todoDoneIcon, themeColors['charts.green']),
-      'in_progress' => (todoDoingIcon, accent),
-      _ => (todoOpenIcon, AppColors.textMuted.withValues(alpha: 0.78)),
+      'completed' => (
+        todoDoneIcon,
+        themeColors['charts.green'].withValues(alpha: 0.85),
+      ),
+      'in_progress' => (todoDoingIcon, AppColors.accent),
+      _ => (todoOpenIcon, AppColors.textMuted.withValues(alpha: 0.45)),
     };
-    return AnimatedContainer(
-      duration: WbMotion.durationFast,
-      curve: WbMotion.standard,
-      padding: EdgeInsets.symmetric(
-        horizontal: 8,
-        vertical: compact ? 4.5 : 5.5,
-      ),
-      decoration: BoxDecoration(
-        color: doing
-            ? accent.withValues(alpha: dark ? 0.13 : 0.08)
-            : Colors.transparent,
-        borderRadius: BorderRadius.circular(7),
-        border: Border.all(
-          color: doing
-              ? accent.withValues(alpha: dark ? 0.28 : 0.22)
-              : Colors.transparent,
-          width: 0.8,
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: EdgeInsets.only(top: compact ? 2.5 : 3),
+          child: SvgPicture.asset(
+            icon,
+            width: 14,
+            height: 14,
+            colorFilter: ColorFilter.mode(iconColor, BlendMode.srcIn),
+          ),
         ),
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Padding(
-            padding: EdgeInsets.only(top: compact ? 2.5 : 3),
-            child: SvgPicture.asset(
-              icon,
-              width: compact ? 13.5 : 14,
-              height: compact ? 13.5 : 14,
-              colorFilter: ColorFilter.mode(iconColor, BlendMode.srcIn),
+        const SizedBox(width: 9),
+        Expanded(
+          child: Text(
+            todo.content,
+            style: TextStyle(
+              color: done
+                  ? AppColors.textFaint
+                  : doing
+                  ? AppColors.textPrimary
+                  : AppColors.textMuted,
+              fontSize: 13,
+              fontWeight: doing ? FontWeight.w500 : FontWeight.w400,
+              height: compact ? 1.45 : 1.5,
+              decoration: done ? TextDecoration.lineThrough : null,
+              decorationColor: AppColors.textFaint,
             ),
           ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              todo.content,
-              style: TextStyle(
-                color: done
-                    ? AppColors.textMuted.withValues(alpha: 0.78)
-                    : doing
-                    ? AppColors.textPrimary
-                    : AppColors.text.withValues(alpha: 0.90),
-                fontSize: compact ? 12.5 : 13,
-                fontWeight: doing ? FontWeight.w500 : FontWeight.w400,
-                height: compact ? 1.42 : 1.5,
-                decoration: done ? TextDecoration.lineThrough : null,
-                decorationColor: AppColors.textFaint,
-              ),
-            ),
-          ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 }
@@ -473,38 +410,17 @@ class _InlineTodoCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final dark = themeColors.dark;
-    final done = todos.where((t) => t.status == 'completed').length;
-    final allDone = done == todos.length;
     return Container(
       width: double.infinity,
       margin: const EdgeInsets.only(top: 5, bottom: 6),
-      padding: const EdgeInsets.fromLTRB(8, 8, 8, 8),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
       decoration: ShapeDecoration(
-        color: Color.alphaBlend(
-          AppColors.text.withValues(alpha: dark ? 0.028 : 0.018),
-          AppColors.conversationSurface,
-        ),
+        color: todoPanelSurfaceColor(),
         shape: RoundedSuperellipseBorder(
           borderRadius: BorderRadius.circular(12),
-          side: BorderSide(color: AppColors.partBorder),
         ),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(6, 0, 6, 7),
-            child: TodoProgressBar(
-              progress: done / todos.length,
-              completed: allDone,
-              height: 2.5,
-            ),
-          ),
-          TodoChecklist(todos: todos),
-        ],
-      ),
+      child: TodoChecklist(todos: todos),
     );
   }
 }

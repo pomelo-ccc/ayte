@@ -8,11 +8,13 @@ import 'package:baocode/chat/widgets/tool_call_row.dart'
     show
         TodoChecklist,
         TodoItem,
-        TodoProgressBar,
         ToolCallRow,
         todoDoingIcon,
         todoDoneIcon,
-        todoOpenIcon;
+        todoOpenIcon,
+        todoPanelSurfaceColor;
+import 'package:baocode/theme/app_theme.dart';
+import 'package:baocode/theme/workbench_theme.dart';
 import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/kernel_event.dart';
 import 'package:baocode/kernel/kernel_types.dart';
@@ -133,7 +135,7 @@ void main() {
         expect(find.byKey(const ValueKey('todo-panel')), findsOneWidget);
         expect(find.text('Todos 1/3'), findsOneWidget);
         expect(find.text('Trigger Jenkins build'), findsOneWidget);
-        expect(find.text('Wait for release'), findsNWidgets(2));
+        expect(find.text('Wait for release'), findsOneWidget);
         expect(find.text('Sync version commit'), findsOneWidget);
         expect(
           [
@@ -145,12 +147,16 @@ void main() {
           [todoDoneIcon, todoDoingIcon, todoOpenIcon],
         );
 
-        // Tapping header collapses body to a compact single line.
+        // Tapping header collapses body to a compact 40px single-line bar.
         await tester.tap(find.text('Todos 1/3'));
         await tester.pump();
         expect(find.text('Trigger Jenkins build'), findsNothing);
         expect(find.text('Sync version commit'), findsNothing);
         expect(find.text('Wait for release'), findsOneWidget);
+        expect(
+          tester.getSize(find.byKey(const ValueKey('todo-panel'))).height,
+          40.0,
+        );
 
         // Tapping again expands it back.
         await tester.tap(find.text('Todos 1/3'));
@@ -165,7 +171,7 @@ void main() {
     );
 
     testWidgets(
-      'renders animated progress bar, all-done state, and fits narrow widths without overflow',
+      'renders borderless theme-adaptive surface without shadows, collapses to All done, and fits narrow widths without overflow',
       (tester) async {
         await tester.pumpWidget(
           MaterialApp(
@@ -205,18 +211,32 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(tester.takeException(), isNull);
-        expect(find.byType(TodoProgressBar), findsNWidgets(2));
         expect(find.byType(TodoChecklist), findsNWidgets(2));
         expect(find.text('Todos 2/2'), findsOneWidget);
-        expect(find.text('All done'), findsOneWidget);
+        expect(find.text('All done'), findsNothing);
 
-        final bars = tester.widgetList<TodoProgressBar>(
-          find.byType(TodoProgressBar),
+        final container = tester.widget<AnimatedContainer>(
+          find.byKey(const ValueKey('todo-panel')),
         );
-        expect(bars.first.progress, 1.0);
-        expect(bars.first.completed, isTrue);
-        expect(bars.last.progress, 0.5);
-        expect(bars.last.completed, isFalse);
+        final decoration = container.decoration! as ShapeDecoration;
+        expect(decoration.shadows, isNull);
+        expect(decoration.color, todoPanelSurfaceColor());
+        final shape = decoration.shape as RoundedSuperellipseBorder;
+        expect(shape.side, BorderSide.none);
+
+        await tester.tap(find.text('Todos 2/2'));
+        await tester.pumpAndSettle();
+        expect(find.text('All done'), findsOneWidget);
+        expect(
+          tester.getSize(find.byKey(const ValueKey('todo-panel'))).height,
+          40.0,
+        );
+
+        final darkFill = Color.alphaBlend(
+          AppColors.text.withValues(alpha: themeColors.dark ? 0.055 : 0.042),
+          AppColors.code,
+        );
+        expect(todoPanelSurfaceColor(), darkFill);
       },
     );
   });
