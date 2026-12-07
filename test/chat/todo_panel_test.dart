@@ -5,7 +5,14 @@ import 'package:baocode/chat/composer/composer.dart';
 import 'package:baocode/chat/panels/todo_panel.dart';
 import 'package:baocode/chat/widgets/chat_item_view.dart' show defaultExpanded;
 import 'package:baocode/chat/widgets/tool_call_row.dart'
-    show TodoItem, todoDoingIcon, todoDoneIcon, todoOpenIcon;
+    show
+        TodoChecklist,
+        TodoItem,
+        TodoProgressBar,
+        ToolCallRow,
+        todoDoingIcon,
+        todoDoneIcon,
+        todoOpenIcon;
 import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/kernel_event.dart';
 import 'package:baocode/kernel/kernel_types.dart';
@@ -154,6 +161,62 @@ void main() {
         await tester.tap(find.bySemanticsLabel('Dismiss'));
         await tester.pump();
         expect(dismissed, 1);
+      },
+    );
+
+    testWidgets(
+      'renders animated progress bar, all-done state, and fits narrow widths without overflow',
+      (tester) async {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 260,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    TodoPanel(
+                      items: const [
+                        (content: 'Verify artifacts', status: 'completed'),
+                        (content: 'Push git tag', status: 'completed'),
+                      ],
+                      working: true,
+                    ),
+                    const SizedBox(height: 12),
+                    ToolCallRow(
+                      kind: ToolKind.todo,
+                      tool: 'TodoWrite',
+                      input: const {
+                        'todos': [
+                          {'content': 'Step A', 'status': 'completed'},
+                          {'content': 'Step B', 'status': 'in_progress'},
+                        ],
+                      },
+                      target: 'Step B',
+                      expanded: true,
+                      onToggle: () {},
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+        expect(find.byType(TodoProgressBar), findsNWidgets(2));
+        expect(find.byType(TodoChecklist), findsNWidgets(2));
+        expect(find.text('Todos 2/2'), findsOneWidget);
+        expect(find.text('All done'), findsOneWidget);
+
+        final bars = tester.widgetList<TodoProgressBar>(
+          find.byType(TodoProgressBar),
+        );
+        expect(bars.first.progress, 1.0);
+        expect(bars.first.completed, isTrue);
+        expect(bars.last.progress, 0.5);
+        expect(bars.last.completed, isFalse);
       },
     );
   });

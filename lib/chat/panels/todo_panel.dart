@@ -1,14 +1,14 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_svg/flutter_svg.dart';
 
 import '../../ide/ide_hover.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
+import '../../theme/wb_motion.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import '../widgets/hover_builder.dart';
 import '../widgets/tool_call_row.dart'
-    show TodoItem, todoDoingIcon, todoDoneIcon, todoOpenIcon;
+    show TodoChecklist, TodoItem, TodoProgressBar;
 
 /// Latest todo/step checklist docked above the composer, updating in place as
 /// the agent progresses (`update_steps` / `TodoWrite`) instead of stacking
@@ -42,10 +42,12 @@ class _TodoPanelState extends State<TodoPanel> {
     final items = widget.items;
     if (items.isEmpty) return const SizedBox.shrink();
 
+    final dark = themeColors.dark;
     final done = items.where((t) => t.status == 'completed').length;
     final allDone = done == items.length;
     final active = items.where((t) => t.status == 'in_progress').firstOrNull;
     final summary = active?.content ?? (allDone ? l10n.todoAllDone : '');
+    final progress = done / items.length;
 
     final iconColor = allDone
         ? themeColors['charts.green']
@@ -53,13 +55,48 @@ class _TodoPanelState extends State<TodoPanel> {
         ? themeColors['charts.blue']
         : AppColors.textMuted;
 
-    return Container(
+    final cardSurface = dark
+        ? Color.lerp(AppColors.bubbleFill, Colors.white, 0.022)!
+        : Color.alphaBlend(
+            Colors.white.withValues(alpha: 0.72),
+            AppColors.bubbleFill,
+          );
+    final baseBorder = AppColors.bubbleBorder();
+    final borderColor = allDone
+        ? Color.lerp(
+            baseBorder,
+            themeColors['charts.green'],
+            dark ? 0.36 : 0.28,
+          )!
+        : (widget.working && active != null)
+        ? Color.lerp(
+            baseBorder,
+            themeColors['charts.blue'],
+            dark ? 0.34 : 0.24,
+          )!
+        : baseBorder;
+
+    return AnimatedContainer(
       key: const ValueKey('todo-panel'),
+      duration: WbMotion.durationFast,
+      curve: WbMotion.standard,
       margin: const EdgeInsets.symmetric(horizontal: 10),
-      decoration: BoxDecoration(
-        color: AppColors.bubbleFill,
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: AppColors.bubbleBorder()),
+      clipBehavior: Clip.antiAlias,
+      decoration: ShapeDecoration(
+        color: cardSurface,
+        shape: RoundedSuperellipseBorder(
+          borderRadius: BorderRadius.circular(12),
+          side: BorderSide(color: borderColor, width: 1.0),
+        ),
+        shadows: [
+          BoxShadow(
+            color: dark
+                ? const Color.fromRGBO(0, 0, 0, 0.16)
+                : const Color.fromRGBO(60, 40, 20, 0.035),
+            blurRadius: 10,
+            offset: const Offset(0, 2),
+          ),
+        ],
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -71,22 +108,22 @@ class _TodoPanelState extends State<TodoPanel> {
             summary: summary,
             iconColor: iconColor,
             allDone: allDone,
+            dark: dark,
+          ),
+          Padding(
+            padding: EdgeInsets.fromLTRB(10, 0, 10, _open ? 6 : 7),
+            child: TodoProgressBar(
+              progress: progress,
+              completed: allDone,
+              height: 2.5,
+            ),
           ),
           if (_open)
             ConstrainedBox(
-              constraints: const BoxConstraints(maxHeight: 176),
+              constraints: const BoxConstraints(maxHeight: 192),
               child: SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(10, 0, 10, 8),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    for (final (i, todo) in items.indexed) ...[
-                      if (i > 0) const SizedBox(height: 5),
-                      _TodoRow(todo: todo),
-                    ],
-                  ],
-                ),
+                padding: const EdgeInsets.fromLTRB(6, 0, 6, 7),
+                child: TodoChecklist(todos: items, compact: true),
               ),
             ),
         ],
@@ -100,53 +137,86 @@ class _TodoPanelState extends State<TodoPanel> {
     required String summary,
     required Color iconColor,
     required bool allDone,
+    required bool dark,
   }) {
     final l10n = context.l10n;
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: () => setState(() => _open = !_open),
-      child: MouseRegion(
-        cursor: SystemMouseCursors.click,
-        child: Padding(
-          padding: EdgeInsets.fromLTRB(10, 6, 6, _open ? 5 : 6),
+    return HoverBuilder(
+      cursor: SystemMouseCursors.click,
+      builder: (context, hovered) => GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () => setState(() => _open = !_open),
+        child: AnimatedContainer(
+          duration: WbMotion.durationInstant,
+          color: hovered
+              ? AppColors.bubbleHover.withValues(alpha: 0.45)
+              : Colors.transparent,
+          padding: const EdgeInsets.fromLTRB(10, 7, 8, 6),
           child: Row(
             children: [
-              Icon(
-                allDone ? Icons.check_circle_rounded : Icons.checklist_rounded,
-                size: 14,
-                color: iconColor,
+              Container(
+                width: 20,
+                height: 20,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: iconColor.withValues(alpha: dark ? 0.16 : 0.11),
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: Icon(
+                  allDone
+                      ? Icons.check_circle_rounded
+                      : Icons.checklist_rounded,
+                  size: 13.5,
+                  color: iconColor,
+                ),
               ),
-              const SizedBox(width: 7),
+              const SizedBox(width: 8),
               Text(
                 title,
                 style: TextStyle(
-                  color: AppColors.text,
+                  color: AppColors.textPrimary,
                   fontSize: 12,
-                  fontWeight: FontWeight.w500,
+                  fontWeight: FontWeight.w600,
+                  fontFeatures: const [FontFeature.tabularFigures()],
                 ),
               ),
               if (summary.isNotEmpty) ...[
-                const SizedBox(width: 8),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                  child: Text(
+                    '·',
+                    style: TextStyle(
+                      color: AppColors.textFaint,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
                 Expanded(
                   child: Text(
                     summary,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      color: AppColors.textMuted,
+                      color: allDone
+                          ? themeColors['charts.green']
+                          : AppColors.textMuted,
                       fontSize: 12,
+                      fontWeight: allDone ? FontWeight.w500 : FontWeight.w400,
                     ),
                   ),
                 ),
               ] else
                 const Spacer(),
               const SizedBox(width: 4),
-              Icon(
-                _open
-                    ? Icons.keyboard_arrow_down_rounded
-                    : Icons.keyboard_arrow_right_rounded,
-                size: 16,
-                color: AppColors.textMuted,
+              AnimatedRotation(
+                turns: _open ? 0.25 : 0,
+                duration: WbMotion.durationChevron,
+                curve: WbMotion.collapseIcon,
+                child: Icon(
+                  Icons.chevron_right_rounded,
+                  size: 16,
+                  color: AppColors.textMuted,
+                ),
               ),
               if (widget.onDismiss case final dismiss?) ...[
                 const SizedBox(width: 2),
@@ -161,10 +231,12 @@ class _TodoPanelState extends State<TodoPanel> {
                         behavior: HitTestBehavior.opaque,
                         onTap: dismiss,
                         child: Container(
-                          padding: const EdgeInsets.all(3),
+                          width: 22,
+                          height: 22,
+                          alignment: Alignment.center,
                           decoration: BoxDecoration(
                             color: hovered ? AppColors.bubbleHover : null,
-                            borderRadius: BorderRadius.circular(4),
+                            borderRadius: BorderRadius.circular(6),
                           ),
                           child: Icon(
                             Codicons.close,
@@ -183,53 +255,6 @@ class _TodoPanelState extends State<TodoPanel> {
           ),
         ),
       ),
-    );
-  }
-}
-
-class _TodoRow extends StatelessWidget {
-  const _TodoRow({required this.todo});
-
-  final TodoItem todo;
-
-  @override
-  Widget build(BuildContext context) {
-    final done = todo.status == 'completed';
-    final doing = todo.status == 'in_progress';
-    final (icon, color) = switch (todo.status) {
-      'completed' => (todoDoneIcon, themeColors['charts.green']),
-      'in_progress' => (todoDoingIcon, themeColors['charts.blue']),
-      _ => (todoOpenIcon, AppColors.textMuted),
-    };
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Padding(
-          padding: const EdgeInsets.only(top: 3),
-          child: SvgPicture.asset(
-            icon,
-            width: 13.5,
-            height: 13.5,
-            colorFilter: ColorFilter.mode(color, BlendMode.srcIn),
-          ),
-        ),
-        const SizedBox(width: 8),
-        Expanded(
-          child: Text(
-            todo.content,
-            style: TextStyle(
-              color: done
-                  ? AppColors.textFaint
-                  : (doing ? AppColors.textPrimary : AppColors.text),
-              fontSize: 12.5,
-              fontWeight: doing ? FontWeight.w500 : FontWeight.w400,
-              height: 1.45,
-              decoration: done ? TextDecoration.lineThrough : null,
-              decorationColor: AppColors.textFaint,
-            ),
-          ),
-        ),
-      ],
     );
   }
 }
