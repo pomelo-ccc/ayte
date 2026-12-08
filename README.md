@@ -6,16 +6,16 @@
 
 ## Download & Install
 
-Grab the prebuilt installer for your platform from [GitHub Releases](https://github.com/pomelo-ccc/ayte/releases/latest) (current version `v2.0.24`):
+Grab the prebuilt installer for your platform from [GitHub Releases](https://github.com/pomelo-ccc/ayte/releases/latest) (current version `v2.0.25`):
 
 | Platform | Architecture | Direct Download |
 | --- | --- | --- |
-| **macOS** | Apple Silicon (M1 / M2 / M3 / M4) | [Ayte-2.0.24-arm64.dmg](https://github.com/pomelo-ccc/ayte/releases/download/v2.0.24/Ayte-2.0.24-arm64.dmg) |
-| **macOS** | Intel (x86_64) | [Ayte-2.0.24-x64.dmg](https://github.com/pomelo-ccc/ayte/releases/download/v2.0.24/Ayte-2.0.24-x64.dmg) |
-| **Windows** | x64 (Windows 10 / 11) | [Ayte-2.0.24-setup.exe](https://github.com/pomelo-ccc/ayte/releases/download/v2.0.24/Ayte-2.0.24-setup.exe) |
-| **Windows** | ARM64 | [Ayte-2.0.24-setup-arm64.exe](https://github.com/pomelo-ccc/ayte/releases/download/v2.0.24/Ayte-2.0.24-setup-arm64.exe) |
-| **Linux** | x64 (Ubuntu / Debian `.deb`) | [Ayte-2.0.24-linux-amd64.deb](https://github.com/pomelo-ccc/ayte/releases/download/v2.0.24/Ayte-2.0.24-linux-amd64.deb) · [.tar.gz](https://github.com/pomelo-ccc/ayte/releases/download/v2.0.24/Ayte-2.0.24-linux-amd64.tar.gz) |
-| **Linux** | ARM64 (Ubuntu / Debian `.deb`) | [Ayte-2.0.24-linux-arm64.deb](https://github.com/pomelo-ccc/ayte/releases/download/v2.0.24/Ayte-2.0.24-linux-arm64.deb) · [.tar.gz](https://github.com/pomelo-ccc/ayte/releases/download/v2.0.24/Ayte-2.0.24-linux-arm64.tar.gz) |
+| **macOS** | Apple Silicon (M1 / M2 / M3 / M4) | [Ayte-2.0.25-arm64.dmg](https://github.com/pomelo-ccc/ayte/releases/download/v2.0.25/Ayte-2.0.25-arm64.dmg) |
+| **macOS** | Intel (x86_64) | [Ayte-2.0.25-x64.dmg](https://github.com/pomelo-ccc/ayte/releases/download/v2.0.25/Ayte-2.0.25-x64.dmg) |
+| **Windows** | x64 (Windows 10 / 11) | [Ayte-2.0.25-setup.exe](https://github.com/pomelo-ccc/ayte/releases/download/v2.0.25/Ayte-2.0.25-setup.exe) |
+| **Windows** | ARM64 | [Ayte-2.0.25-setup-arm64.exe](https://github.com/pomelo-ccc/ayte/releases/download/v2.0.25/Ayte-2.0.25-setup-arm64.exe) |
+| **Linux** | x64 (Ubuntu / Debian `.deb`) | [Ayte-2.0.25-linux-amd64.deb](https://github.com/pomelo-ccc/ayte/releases/download/v2.0.25/Ayte-2.0.25-linux-amd64.deb) · [.tar.gz](https://github.com/pomelo-ccc/ayte/releases/download/v2.0.25/Ayte-2.0.25-linux-amd64.tar.gz) |
+| **Linux** | ARM64 (Ubuntu / Debian `.deb`) | [Ayte-2.0.25-linux-arm64.deb](https://github.com/pomelo-ccc/ayte/releases/download/v2.0.25/Ayte-2.0.25-linux-arm64.deb) · [.tar.gz](https://github.com/pomelo-ccc/ayte/releases/download/v2.0.25/Ayte-2.0.25-linux-arm64.tar.gz) |
 
 > **macOS First Launch Note**: After dragging `Ayte` into `Applications`, if Gatekeeper blocks opening an ad-hoc signed build, run this once in Terminal:
 > ```bash
