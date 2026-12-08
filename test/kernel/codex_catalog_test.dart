@@ -397,4 +397,48 @@ void main() {
       CodexModels.fallback.map((m) => m.id),
     );
   });
+
+  test('stat cache reflects session_index.jsonl updates, rollout edits, and deletions across concurrent scans', () async {
+    final proj = Directory(p.join(tempDir.path, 'ProjCache'))
+      ..createSync(recursive: true);
+    final rollout = writeRollout(
+      '2026/12/08/rollout-2026-12-08T10-00-00-cache_1.jsonl',
+      [
+        {
+          'timestamp': '2026-12-08T10:00:00Z',
+          'type': 'session_meta',
+          'payload': {'id': 'cache_1', 'cwd': proj.path},
+        },
+        {
+          'timestamp': '2026-12-08T10:00:01Z',
+          'type': 'event_msg',
+          'payload': {'type': 'user_message', 'message': 'Original prompt'},
+        },
+      ],
+    );
+
+    final first = await catalog.projects();
+    expect(first.single.sessions.single.title, 'Original prompt');
+
+    // Coalesced concurrent calls must complete without deadlocking.
+    final concurrent = await Future.wait([
+      catalog.projects(),
+      catalog.projects(),
+    ]);
+    expect(concurrent[0].single.sessions.single.id, 'cache_1');
+    expect(concurrent[1].single.sessions.single.id, 'cache_1');
+
+    // Updating session_index.jsonl applies new title even when rollout file is untouched.
+    final idx = File(p.join(tempDir.path, 'session_index.jsonl'));
+    idx.writeAsStringSync(
+      '${jsonEncode({'id': 'cache_1', 'thread_name': 'Renamed Title', 'updated_at': '2026-12-08T10:05:00Z'})}\n',
+    );
+    idx.setLastModifiedSync(DateTime.now().add(const Duration(seconds: 2)));
+
+    final renamed = await catalog.projects();
+    expect(renamed.single.sessions.single.title, 'Renamed Title');
+
+    rollout.deleteSync();
+    expect(await catalog.projects(), isEmpty);
+  });
 }

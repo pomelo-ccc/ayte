@@ -655,6 +655,25 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   /// Back in the app, the list picks up sessions started elsewhere (e.g.
   /// in a terminal) meanwhile.
   AppLifecycleListener? _lifecycle;
+  Timer? _resumeRefreshTimer;
+  DateTime? _lastResumeRefreshAt;
+  static const _resumeRefreshSettle = Duration(milliseconds: 250);
+  static const _resumeRefreshCooldown = Duration(seconds: 3);
+
+  void _scheduleResumeRefresh() {
+    final last = _lastResumeRefreshAt;
+    if (last != null &&
+        DateTime.now().difference(last) < _resumeRefreshCooldown) {
+      return;
+    }
+    _resumeRefreshTimer?.cancel();
+    _resumeRefreshTimer = Timer(_resumeRefreshSettle, () {
+      _resumeRefreshTimer = null;
+      if (!mounted) return;
+      _lastResumeRefreshAt = DateTime.now();
+      unawaited(_workspace.refresh());
+    });
+  }
 
   /// Picks up the open ones talked in elsewhere while the app stays in
   /// front too (beside a terminal, say: nothing is resumed to notice),
@@ -743,7 +762,8 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       _workspace.addListener(_syncRecentMenu);
       _syncRecentMenu();
       _lifecycle = AppLifecycleListener(
-        onResume: () => unawaited(_workspace.refresh()),
+        onResume: _scheduleResumeRefresh,
+        onInactive: () => _resumeRefreshTimer?.cancel(),
       );
       _sessionScan = Timer.periodic(const Duration(seconds: 15), (_) {
         // Only while the app is there to show it: not in the background,
@@ -1016,6 +1036,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     _looseChatFolder.dispose();
     _ideHistory.dispose();
     _lifecycle?.dispose();
+    _resumeRefreshTimer?.cancel();
     _sessionScan?.cancel();
     _attention?.dispose();
     _starPrompt?.dispose();

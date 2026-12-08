@@ -1,8 +1,11 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:bao_agent/bao_agent.dart' show AgentPaths;
 import 'package:bao_remote/claude.dart' show ClaudeHistoryPage;
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:path/path.dart' as p;
 
 import '../../remote/remote_claude.dart';
@@ -143,22 +146,103 @@ class CodeBuddyCatalog implements SessionCatalog, MovesSessions {
     }
   }
 
+  static final Map<String, Future<List<ProjectRecord>>> _scanning = {};
+  static final Map<String, Future<List<ProjectRecord>>> _scanNext = {};
+  static final Map<String, _CodeBuddyScanCache> _caches = {};
+
+  /// Clears cached session metadata summaries (intended for tests).
+  @visibleForTesting
+  static void clearCacheForTesting() => _caches.clear();
+
   @override
   Future<List<ProjectRecord>> projects() async {
+    final home = _resolvedHome;
+    Future<List<ProjectRecord>> scan() async {
+      final claudeProjects = await _effectiveClaude.projects();
+      final priorCache = _caches[home];
+      final result = await Isolate.run(
+        () => _scanLocal(
+          home: home,
+          claudeProjects: claudeProjects,
+          priorCache: priorCache,
+        ),
+      );
+      _caches[home] = result.cache;
+      return result.projects;
+    }
+
+    Future<List<ProjectRecord>> start() =>
+        _scanning[home] = scan().whenComplete(() {
+          _scanning.remove(home);
+        });
+
+    final running = _scanning[home];
+    if (running == null) return start();
+    return _scanNext[home] ??= running.then<void>((_) {}, onError: (_) {}).then((
+      _,
+    ) {
+      _scanNext.remove(home);
+      return start();
+    });
+  }
+
+  static ({List<ProjectRecord> projects, _CodeBuddyScanCache cache})
+  _scanLocal({
+    required String home,
+    required List<ProjectRecord> claudeProjects,
+    _CodeBuddyScanCache? priorCache,
+  }) {
+    final nextCache = _CodeBuddyScanCache();
+    final dirExistsCache = <String, bool>{};
+    bool dirExists(String path) =>
+        path.isNotEmpty && (dirExistsCache[path] ??= _safeDirExists(path));
+
     final byId = <String, SessionRecord>{};
 
     // 1. Discover native CodeBuddy sessions under `~/.codebuddy/projects/`.
     final nativeIds = <String>{};
-    for (final file in _listNativeSessionFiles(_resolvedHome)) {
+    for (final file in _listNativeSessionFiles(home)) {
       final id = p.basenameWithoutExtension(file.path);
       if (!isValidSessionId(id)) continue;
-      final summary = _parseNativeSummary(file);
-      if (!summary.hasConversation && summary.customTitle == null) continue;
-      final cwd = summary.cwd != null ? _normalizePath(summary.cwd!) : '';
-      if (cwd.isEmpty || !_safeDirExists(cwd)) continue;
-      final title = summary.customTitle ?? summary.firstUserTitle ?? '';
-      if (title.isEmpty && !summary.hasConversation) continue;
-      final updatedAt = summary.updatedAt ?? _safeModified(file);
+      final FileStat stat;
+      try {
+        stat = file.statSync();
+      } on Object {
+        continue;
+      }
+      if (stat.type == FileSystemEntityType.notFound || stat.size <= 0) {
+        continue;
+      }
+      final size = stat.size;
+      final modifiedUs = stat.modified.microsecondsSinceEpoch;
+      final cached = priorCache?.native[file.path];
+      final _NativeSummaryCache entry;
+      if (cached != null &&
+          cached.size == size &&
+          cached.modifiedUs == modifiedUs) {
+        entry = cached;
+      } else {
+        final summary = _parseNativeSummary(file, modified: stat.modified);
+        entry = _NativeSummaryCache(
+          size: size,
+          modifiedUs: modifiedUs,
+          cwd: summary.cwd != null ? _normalizePath(summary.cwd!) : '',
+          customTitle: summary.customTitle,
+          firstUserTitle: summary.firstUserTitle,
+          updatedAtUs: summary.updatedAt?.microsecondsSinceEpoch,
+          hasConversation: summary.hasConversation,
+        );
+      }
+      nextCache.native[file.path] = entry;
+
+      if (!entry.hasConversation && entry.customTitle == null) continue;
+      final cwd = entry.cwd;
+      if (cwd.isEmpty || !dirExists(cwd)) continue;
+      final title = entry.customTitle ?? entry.firstUserTitle ?? '';
+      if (title.isEmpty && !entry.hasConversation) continue;
+      final updatedAt = entry.updatedAtUs != null
+          ? DateTime.fromMicrosecondsSinceEpoch(entry.updatedAtUs!)
+          : stat.modified;
       nativeIds.add(id);
       final existing = byId[id];
       if (existing == null || updatedAt.isAfter(existing.updatedAt)) {
@@ -173,14 +257,39 @@ class CodeBuddyCatalog implements SessionCatalog, MovesSessions {
     }
 
     // 2. Merge legacy CodeBuddy-authored sessions stored in ClaudeCatalog.
-    final claudeProjects = await _effectiveClaude.projects();
     for (final project in claudeProjects) {
       for (final session in project.sessions) {
-        final isCb =
-            nativeIds.contains(session.id) ||
-            (session.path != null &&
-                AntigravityCatalog.inferJsonlKernelId(session.path!) ==
-                    codebuddyBuiltinProviderId);
+        var isCb = nativeIds.contains(session.id);
+        if (!isCb && session.path != null) {
+          final path = session.path!;
+          FileStat? stat;
+          try {
+            stat = File(path).statSync();
+          } on Object {
+            stat = null;
+          }
+          if (stat != null && stat.type != FileSystemEntityType.notFound) {
+            final size = stat.size;
+            final modifiedUs = stat.modified.microsecondsSinceEpoch;
+            final cached = priorCache?.jsonlIsCb[path];
+            final bool detected;
+            if (cached != null &&
+                cached.size == size &&
+                cached.modifiedUs == modifiedUs) {
+              detected = cached.isCodeBuddy;
+            } else {
+              detected =
+                  AntigravityCatalog.inferJsonlKernelId(path) ==
+                  codebuddyBuiltinProviderId;
+            }
+            nextCache.jsonlIsCb[path] = _JsonlIsCbCache(
+              size: size,
+              modifiedUs: modifiedUs,
+              isCodeBuddy: detected,
+            );
+            isCb = detected;
+          }
+        }
         if (!isCb) continue;
         final existing = byId[session.id];
         if (existing == null) {
@@ -249,7 +358,7 @@ class CodeBuddyCatalog implements SessionCatalog, MovesSessions {
           : b.sessions.first.updatedAt;
       return bAt.compareTo(aAt);
     });
-    return projects;
+    return (projects: projects, cache: nextCache);
   }
 
   @override
@@ -781,7 +890,7 @@ class CodeBuddyCatalog implements SessionCatalog, MovesSessions {
     DateTime? updatedAt,
     bool hasConversation,
   })
-  _parseNativeSummary(File file) {
+  _parseNativeSummary(File file, {DateTime? modified}) {
     String? cwd;
     String? customTitle;
     String? firstUserTitle;
@@ -892,9 +1001,9 @@ class CodeBuddyCatalog implements SessionCatalog, MovesSessions {
       }
     }
 
-    final modified = _safeModified(file);
-    if (updatedAt == null || modified.isAfter(updatedAt!)) {
-      updatedAt = modified;
+    final fileModified = modified ?? _safeModified(file);
+    if (updatedAt == null || fileModified.isAfter(updatedAt!)) {
+      updatedAt = fileModified;
     }
 
     return (
@@ -1017,4 +1126,41 @@ class CodeBuddyCatalog implements SessionCatalog, MovesSessions {
 
   static String _cwdKey(String normalizedPath) =>
       Platform.isWindows ? normalizedPath.toLowerCase() : normalizedPath;
+}
+
+class _NativeSummaryCache {
+  const _NativeSummaryCache({
+    required this.size,
+    required this.modifiedUs,
+    required this.cwd,
+    required this.customTitle,
+    required this.firstUserTitle,
+    required this.updatedAtUs,
+    required this.hasConversation,
+  });
+
+  final int size;
+  final int modifiedUs;
+  final String cwd;
+  final String? customTitle;
+  final String? firstUserTitle;
+  final int? updatedAtUs;
+  final bool hasConversation;
+}
+
+class _JsonlIsCbCache {
+  const _JsonlIsCbCache({
+    required this.size,
+    required this.modifiedUs,
+    required this.isCodeBuddy,
+  });
+
+  final int size;
+  final int modifiedUs;
+  final bool isCodeBuddy;
+}
+
+class _CodeBuddyScanCache {
+  final Map<String, _NativeSummaryCache> native = {};
+  final Map<String, _JsonlIsCbCache> jsonlIsCb = {};
 }

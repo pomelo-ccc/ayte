@@ -1330,6 +1330,75 @@ void main() {
       );
     },
   );
+
+  test(
+    'projects() runs off the main isolate, updates cached summaries when files change, and prunes deletions',
+    () async {
+      final secondProject = p.join(temp.path, 'project-two');
+      Directory(secondProject).createSync(recursive: true);
+
+      final transcriptPath = p.join(
+        agyRoot,
+        'brain',
+        'cache-brain-1',
+        '.system_generated',
+        'logs',
+        'transcript.jsonl',
+      );
+      writeFile(
+        transcriptPath,
+        '${jsonEncode({
+          'step_index': 0,
+          'type': 'USER_INPUT',
+          'created_at': '2026-11-20T10:00:00Z',
+          'cwd': projectDir,
+          'content': 'First prompt title',
+        })}\n',
+      );
+      final metaPath = p.join(agyRoot, 'brain', 'cache-brain-1', 'metadata.json');
+      writeFile(metaPath, jsonEncode({'cwd': projectDir}));
+      final transcriptFile = File(transcriptPath);
+      final metaFile = File(metaPath);
+
+      final catalog = createCatalog();
+      final first = await catalog.projects();
+      expect(first.single.path, projectDir);
+      expect(first.single.sessions.single.title, 'First prompt title');
+
+      // Concurrent refreshes coalesce cleanly without failing or returning stale state.
+      final concurrent = await Future.wait([
+        catalog.projects(),
+        catalog.projects(),
+      ]);
+      expect(concurrent[0].single.sessions.single.id, 'cache-brain-1');
+      expect(concurrent[1].single.sessions.single.id, 'cache-brain-1');
+
+      // Updating transcript + metadata with explicit newer mtime invalidates cache cleanly.
+      final futureTime = DateTime.now().add(const Duration(seconds: 2));
+      transcriptFile.writeAsStringSync(
+        '${jsonEncode({
+          'step_index': 0,
+          'type': 'USER_INPUT',
+          'created_at': '2026-11-20T11:00:00Z',
+          'cwd': secondProject,
+          'content': 'Fresh title!!',
+        })}\n',
+      );
+      transcriptFile.setLastModifiedSync(futureTime);
+      metaFile.writeAsStringSync(jsonEncode({'cwd': secondProject}));
+      metaFile.setLastModifiedSync(futureTime);
+
+      final updated = await catalog.projects();
+      expect(updated.single.path, secondProject);
+      expect(updated.single.sessions.single.title, 'Fresh title!!');
+
+      // Deleting the brain directory prunes the cached session cleanly.
+      Directory(p.join(agyRoot, 'brain', 'cache-brain-1')).deleteSync(
+        recursive: true,
+      );
+      expect(await catalog.projects(), isEmpty);
+    },
+  );
 }
 
 Uint8List _encodeSummariesProto(

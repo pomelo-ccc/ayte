@@ -54,6 +54,11 @@ class CodexCatalog implements SessionCatalog {
   static final _idPattern = RegExp(r'^[0-9a-zA-Z][0-9a-zA-Z_-]*$');
   static final _scanning = <String, Future<List<ProjectRecord>>>{};
   static final _scanNext = <String, Future<List<ProjectRecord>>>{};
+  static final _caches = <String, _CodexScanCache>{};
+
+  /// Clears cached session summaries (intended for tests).
+  @visibleForTesting
+  static void clearCacheForTesting() => _caches.clear();
 
   static String? _nonEmptyEnv(String? value) =>
       (value != null && value.trim().isNotEmpty) ? value.trim() : null;
@@ -154,17 +159,25 @@ class CodexCatalog implements SessionCatalog {
   Future<List<ProjectRecord>> projects() async {
     final home = resolveHome();
     if (home.isEmpty) return const [];
-    Future<List<ProjectRecord>> scan() =>
-        _scanning[home] = Isolate.run(() => _scan(home)).whenComplete(() {
+    Future<List<ProjectRecord>> scan() async {
+      final priorCache = _caches[home];
+      final result = await Isolate.run(() => _scan(home, priorCache));
+      _caches[home] = result.cache;
+      return result.projects;
+    }
+
+    Future<List<ProjectRecord>> start() =>
+        _scanning[home] = scan().whenComplete(() {
           _scanning.remove(home);
         });
+
     final running = _scanning[home];
-    if (running == null) return scan();
+    if (running == null) return start();
     return _scanNext[home] ??= running.then<void>((_) {}, onError: (_) {}).then((
       _,
     ) {
       _scanNext.remove(home);
-      return scan();
+      return start();
     });
   }
 
@@ -233,11 +246,20 @@ class CodexCatalog implements SessionCatalog {
     int? beforeTurn,
   }) => Isolate.run(() => _readRolloutPageSync(path, turns, beforeTurn));
 
-  static List<ProjectRecord> _scan(String home) {
+  static ({List<ProjectRecord> projects, _CodexScanCache cache}) _scan(
+    String home, [
+    _CodexScanCache? priorCache,
+  ]) {
     final sessionsDir = Directory(p.join(home, 'sessions'));
-    if (!sessionsDir.existsSync()) return const [];
+    if (!sessionsDir.existsSync()) {
+      return (projects: const [], cache: _CodexScanCache());
+    }
 
-    final index = _readIndex(p.join(home, 'session_index.jsonl'));
+    final (index, nextIndexCache) = _readIndexCached(
+      p.join(home, 'session_index.jsonl'),
+      priorCache?.index,
+    );
+    final nextCache = _CodexScanCache(index: nextIndexCache);
     final byProject = <String, ({String path, List<SessionRecord> sessions})>{};
 
     final entities = <File>[];
@@ -254,12 +276,53 @@ class CodexCatalog implements SessionCatalog {
         }
       }
     } on Object {
-      return const [];
+      return (projects: const [], cache: nextCache);
     }
 
     for (final file in entities) {
-      final parsed = _parseSessionSummary(file, index);
-      if (parsed == null) continue;
+      final FileStat stat;
+      try {
+        stat = file.statSync();
+      } on Object {
+        continue;
+      }
+      if (stat.type == FileSystemEntityType.notFound) continue;
+      final size = stat.size;
+      final modifiedUs = stat.modified.microsecondsSinceEpoch;
+
+      final cached = priorCache?.files[file.path];
+      final _CodexFileSummary? rawSummary;
+      if (cached != null &&
+          cached.size == size &&
+          cached.modifiedUs == modifiedUs) {
+        rawSummary = cached.summary;
+      } else {
+        rawSummary = _parseRawSessionSummary(file);
+      }
+      nextCache.files[file.path] = _CodexCachedFile(
+        size: size,
+        modifiedUs: modifiedUs,
+        summary: rawSummary,
+      );
+      if (rawSummary == null) continue;
+
+      final indexed = index[rawSummary.id];
+      final title = (indexed != null && indexed.title.isNotEmpty)
+          ? indexed.title
+          : (rawSummary.firstUserTitle ?? '');
+      final latestTs = rawSummary.latestTsUs != null
+          ? DateTime.fromMicrosecondsSinceEpoch(rawSummary.latestTsUs!)
+          : null;
+      final updatedAt =
+          _laterDate(latestTs, indexed?.updatedAt) ?? stat.modified;
+      final parsed = SessionRecord(
+        id: rawSummary.id,
+        title: title,
+        updatedAt: updatedAt,
+        cwd: rawSummary.cwd,
+        path: file.path,
+      );
+
       final key = Platform.isWindows
           ? parsed.cwd.toLowerCase()
           : parsed.cwd;
@@ -280,7 +343,34 @@ class CodexCatalog implements SessionCatalog {
       final ub = b.updatedAt ?? DateTime.fromMillisecondsSinceEpoch(0);
       return ub.compareTo(ua);
     });
-    return projects;
+    return (projects: projects, cache: nextCache);
+  }
+
+  static (Map<String, ({String title, DateTime? updatedAt})>, _CodexIndexCache?)
+  _readIndexCached(String indexPath, _CodexIndexCache? prior) {
+    final FileStat stat;
+    try {
+      stat = File(indexPath).statSync();
+    } on Object {
+      return (const {}, null);
+    }
+    if (stat.type == FileSystemEntityType.notFound) {
+      return (const {}, null);
+    }
+    final size = stat.size;
+    final modifiedUs = stat.modified.microsecondsSinceEpoch;
+    if (prior != null && prior.size == size && prior.modifiedUs == modifiedUs) {
+      return (prior.entries, prior);
+    }
+    final entries = _readIndex(indexPath);
+    return (
+      entries,
+      _CodexIndexCache(
+        size: size,
+        modifiedUs: modifiedUs,
+        entries: entries,
+      ),
+    );
   }
 
   static Map<String, ({String title, DateTime? updatedAt})> _readIndex(
@@ -323,15 +413,10 @@ class CodexCatalog implements SessionCatalog {
     return out;
   }
 
-  static SessionRecord? _parseSessionSummary(
-    File file,
-    Map<String, ({String title, DateTime? updatedAt})> index,
-  ) {
+  static _CodexFileSummary? _parseRawSessionSummary(File file) {
     List<String> lines;
-    DateTime mtime;
     try {
       lines = file.readAsLinesSync();
-      mtime = file.statSync().modified;
     } on Object {
       return null;
     }
@@ -404,20 +489,11 @@ class CodexCatalog implements SessionCatalog {
     if (id == null || id.isEmpty || cwd == null || cwd.isEmpty) {
       return null;
     }
-
-    final indexed = index[id];
-    final title = (indexed != null && indexed.title.isNotEmpty)
-        ? indexed.title
-        : (firstUserTitle ?? '');
-    final updatedAt =
-        _laterDate(latestTs, indexed?.updatedAt) ?? mtime;
-
-    return SessionRecord(
+    return _CodexFileSummary(
       id: id,
-      title: title,
-      updatedAt: updatedAt,
       cwd: cwd,
-      path: file.path,
+      firstUserTitle: firstUserTitle,
+      latestTsUs: latestTs?.microsecondsSinceEpoch,
     );
   }
 
@@ -889,4 +965,49 @@ class CodexCatalog implements SessionCatalog {
       effort: latestEffort,
     );
   }
+}
+
+class _CodexIndexCache {
+  const _CodexIndexCache({
+    required this.size,
+    required this.modifiedUs,
+    required this.entries,
+  });
+
+  final int size;
+  final int modifiedUs;
+  final Map<String, ({String title, DateTime? updatedAt})> entries;
+}
+
+class _CodexFileSummary {
+  const _CodexFileSummary({
+    required this.id,
+    required this.cwd,
+    required this.firstUserTitle,
+    required this.latestTsUs,
+  });
+
+  final String id;
+  final String cwd;
+  final String? firstUserTitle;
+  final int? latestTsUs;
+}
+
+class _CodexCachedFile {
+  const _CodexCachedFile({
+    required this.size,
+    required this.modifiedUs,
+    required this.summary,
+  });
+
+  final int size;
+  final int modifiedUs;
+  final _CodexFileSummary? summary;
+}
+
+class _CodexScanCache {
+  _CodexScanCache({this.index});
+
+  final _CodexIndexCache? index;
+  final Map<String, _CodexCachedFile> files = {};
 }

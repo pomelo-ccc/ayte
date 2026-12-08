@@ -1,9 +1,12 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:bao_agent/bao_agent.dart' show AgentPaths;
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:path/path.dart' as p;
 
 import '../../remote/remote_claude.dart';
@@ -171,18 +174,74 @@ class AntigravityCatalog implements SessionCatalog, MovesSessions {
     );
   }
 
+  static final Map<String, Future<List<ProjectRecord>>> _scanning = {};
+  static final Map<String, Future<List<ProjectRecord>>> _scanNext = {};
+  static final Map<String, _AntigravityCatalogCache> _caches = {};
+
+  /// Clears cached session metadata summaries (intended for tests).
+  @visibleForTesting
+  static void clearCacheForTesting() => _caches.clear();
+
   @override
   Future<List<ProjectRecord>> projects() async {
     final root = _antigravityRoot;
-    final pbEntries = _readSummaryProto(
+    Future<List<ProjectRecord>> scan() async {
+      final claudeProjects = await _effectiveClaude.projects();
+      final priorCache = _caches[root];
+      final result = await Isolate.run(
+        () => _scanLocal(
+          root: root,
+          claudeProjects: claudeProjects,
+          priorCache: priorCache,
+        ),
+      );
+      _caches[root] = result.cache;
+      return result.projects;
+    }
+
+    Future<List<ProjectRecord>> start() =>
+        _scanning[root] = scan().whenComplete(() {
+          _scanning.remove(root);
+        });
+
+    final running = _scanning[root];
+    if (running == null) return start();
+    return _scanNext[root] ??= running.then<void>((_) {}, onError: (_) {}).then((
+      _,
+    ) {
+      _scanNext.remove(root);
+      return start();
+    });
+  }
+
+  static ({List<ProjectRecord> projects, _AntigravityCatalogCache cache})
+  _scanLocal({
+    required String root,
+    required List<ProjectRecord> claudeProjects,
+    _AntigravityCatalogCache? priorCache,
+  }) {
+    final dirExistsCache = <String, bool>{};
+    bool dirExists(String path) =>
+        path.isNotEmpty && (dirExistsCache[path] ??= _safeDirExists(path));
+
+    final (pbEntries, nextPbCache) = _readSummaryProtoCached(
       File(p.join(root, 'jetbox_summaries_proto.pb')),
+      priorCache?.pb,
     );
 
+    final nextCache = _AntigravityCatalogCache(pb: nextPbCache);
     final byId = <String, SessionRecord>{};
-    final claudeProjects = await _effectiveClaude.projects();
     for (final project in claudeProjects) {
       for (final session in project.sessions) {
-        if (!_isAntigravityJsonl(session, root, pbEntries)) continue;
+        if (!_isAntigravityJsonl(
+          session,
+          root,
+          pbEntries,
+          priorJsonlCache: priorCache?.jsonlKernel,
+          nextJsonlCache: nextCache.jsonlKernel,
+        )) {
+          continue;
+        }
         final existing = byId[session.id];
         if (existing == null || session.updatedAt.isAfter(existing.updatedAt)) {
           byId[session.id] = SessionRecord(
@@ -217,14 +276,57 @@ class AntigravityCatalog implements SessionCatalog, MovesSessions {
         final transcriptFile = File(
           p.join(entity.path, '.system_generated', 'logs', 'transcript.jsonl'),
         );
-        if (!transcriptFile.existsSync()) continue;
+        final FileStat transcriptStat;
         try {
-          if (transcriptFile.lengthSync() <= 0) continue;
+          transcriptStat = transcriptFile.statSync();
         } on Object {
           continue;
         }
+        if (transcriptStat.type == FileSystemEntityType.notFound ||
+            transcriptStat.size <= 0) {
+          continue;
+        }
+        final tSize = transcriptStat.size;
+        final tMtimeUs = transcriptStat.modified.microsecondsSinceEpoch;
 
-        final parsed = _parseTranscriptSummary(transcriptFile);
+        final metaFile = File(p.join(entity.path, 'metadata.json'));
+        int mSize = -1;
+        int mMtimeUs = -1;
+        try {
+          final metaStat = metaFile.statSync();
+          if (metaStat.type != FileSystemEntityType.notFound) {
+            mSize = metaStat.size;
+            mMtimeUs = metaStat.modified.microsecondsSinceEpoch;
+          }
+        } on Object {
+          // Treat unreadable metadata.json as absent.
+        }
+
+        final cachedBrain = priorCache?.brain[id];
+        final _BrainSummaryCache brainEntry;
+        if (cachedBrain != null &&
+            cachedBrain.transcriptSize == tSize &&
+            cachedBrain.transcriptModifiedUs == tMtimeUs &&
+            cachedBrain.metaSize == mSize &&
+            cachedBrain.metaModifiedUs == mMtimeUs) {
+          brainEntry = cachedBrain;
+        } else {
+          final parsed = _parseTranscriptSummary(transcriptFile);
+          final metaCwd = mSize > 0 ? _readMetadataCwd(metaFile) : null;
+          brainEntry = _BrainSummaryCache(
+            transcriptSize: tSize,
+            transcriptModifiedUs: tMtimeUs,
+            metaSize: mSize,
+            metaModifiedUs: mMtimeUs,
+            title: parsed.title,
+            metaCwd: metaCwd,
+            transcriptCwd: parsed.cwd,
+            updatedAtUs: parsed.updatedAt?.microsecondsSinceEpoch,
+            skipUnsynced: parsed.skipUnsynced,
+          );
+        }
+        nextCache.brain[id] = brainEntry;
+
         final pb = pbEntries[id];
         final existing = byId[id];
 
@@ -232,11 +334,11 @@ class AntigravityCatalog implements SessionCatalog, MovesSessions {
         // `.jsonl` session under a different UUID and would resurrect archived
         // sessions), deleted Ayte sessions left behind in `brain/`, and `agy`
         // subagent/workflow worker child sessions.
-        if (existing == null && parsed.skipUnsynced) {
+        if (existing == null && brainEntry.skipUnsynced) {
           continue;
         }
 
-        final promptTitle = parsed.title;
+        final promptTitle = brainEntry.title;
         final pbTitle = _cleanTitle(pb?.title);
         if (existing == null &&
             pbTitle != null &&
@@ -255,17 +357,20 @@ class AntigravityCatalog implements SessionCatalog, MovesSessions {
         }
 
         final cwd = _resolveCwd(
-          pbCwd: pb?.cwd,
+          pbCwds: pb?.candidateCwds,
           existingCwd: existing?.cwd,
-          brainDirPath: entity.path,
-          transcriptCwd: parsed.cwd,
+          metaCwd: brainEntry.metaCwd,
+          transcriptCwd: brainEntry.transcriptCwd,
+          dirExists: dirExists,
         );
         if (cwd == null || cwd.isEmpty) continue;
         if (existing == null && _isEphemeralTempCwd(cwd)) continue;
-        if (!_safeDirExists(cwd)) continue;
+        if (!dirExists(cwd)) continue;
 
-        var updatedAt =
-            parsed.updatedAt ?? pb?.updatedAt ?? _safeModified(transcriptFile);
+        final parsedUpdatedAt = brainEntry.updatedAtUs != null
+            ? DateTime.fromMicrosecondsSinceEpoch(brainEntry.updatedAtUs!)
+            : null;
+        var updatedAt = parsedUpdatedAt ?? pb?.updatedAt ?? transcriptStat.modified;
         if (pb?.updatedAt case final pbAt? when pbAt.isAfter(updatedAt)) {
           updatedAt = pbAt;
         }
@@ -324,7 +429,7 @@ class AntigravityCatalog implements SessionCatalog, MovesSessions {
         ),
     ];
     projects.sort((a, b) => b.updatedAt!.compareTo(a.updatedAt!));
-    return projects;
+    return (projects: projects, cache: nextCache);
   }
 
   @override
@@ -426,7 +531,7 @@ class AntigravityCatalog implements SessionCatalog, MovesSessions {
 
       var matchesFrom = false;
       for (final raw in <String?>[
-        pb?.cwd,
+        ...?pb?.candidateCwds,
         _readMetadataCwd(File(p.join(entity.path, 'metadata.json'))),
         parsed.cwd,
       ]) {
@@ -456,11 +561,13 @@ class AntigravityCatalog implements SessionCatalog, MovesSessions {
     return moved;
   }
 
-  bool _isAntigravityJsonl(
+  static bool _isAntigravityJsonl(
     SessionRecord session,
     String root,
-    Map<String, _SummaryProtoEntry> pbEntries,
-  ) {
+    Map<String, _SummaryProtoEntry> pbEntries, {
+    Map<String, _JsonlKernelCache>? priorJsonlCache,
+    Map<String, _JsonlKernelCache>? nextJsonlCache,
+  }) {
     final id = session.id;
     if (isValidSessionId(id)) {
       final brainTranscript = File(
@@ -474,21 +581,48 @@ class AntigravityCatalog implements SessionCatalog, MovesSessions {
       if (pbEntries.containsKey(id)) return true;
     }
     if (session.path case final path?) {
-      return inferJsonlKernelId(path) == antigravityBuiltinProviderId;
+      if (priorJsonlCache == null || nextJsonlCache == null) {
+        return inferJsonlKernelId(path) == antigravityBuiltinProviderId;
+      }
+      final FileStat stat;
+      try {
+        stat = File(path).statSync();
+      } on Object {
+        return false;
+      }
+      if (stat.type == FileSystemEntityType.notFound) return false;
+      final size = stat.size;
+      final modifiedUs = stat.modified.microsecondsSinceEpoch;
+      final cached = priorJsonlCache[path];
+      final String? kernelId;
+      if (cached != null &&
+          cached.size == size &&
+          cached.modifiedUs == modifiedUs) {
+        kernelId = cached.kernelId;
+      } else {
+        kernelId = inferJsonlKernelId(path);
+      }
+      nextJsonlCache[path] = _JsonlKernelCache(
+        size: size,
+        modifiedUs: modifiedUs,
+        kernelId: kernelId,
+      );
+      return kernelId == antigravityBuiltinProviderId;
     }
     return false;
   }
 
-  String? _resolveCwd({
-    required String? pbCwd,
+  static String? _resolveCwd({
+    required List<String>? pbCwds,
     required String? existingCwd,
-    required String brainDirPath,
+    required String? metaCwd,
     required String? transcriptCwd,
+    required bool Function(String path) dirExists,
   }) {
     final candidates = <String?>[
       existingCwd,
-      pbCwd,
-      _readMetadataCwd(File(p.join(brainDirPath, 'metadata.json'))),
+      ...?pbCwds,
+      metaCwd,
       transcriptCwd,
     ];
     for (final raw in candidates) {
@@ -496,7 +630,7 @@ class AntigravityCatalog implements SessionCatalog, MovesSessions {
       final converted = _workspaceUriToPath(raw);
       if (converted == null || converted.isEmpty) continue;
       final norm = _normalizePath(converted);
-      if (_safeDirExists(norm)) {
+      if (dirExists(norm)) {
         return norm;
       }
     }
@@ -525,14 +659,6 @@ class AntigravityCatalog implements SessionCatalog, MovesSessions {
       // Ignore malformed metadata.json.
     }
     return null;
-  }
-
-  static DateTime _safeModified(File file) {
-    try {
-      return file.lastModifiedSync();
-    } on Object {
-      return DateTime.fromMillisecondsSinceEpoch(0);
-    }
   }
 
   static String _normalizePath(String path) {
@@ -834,6 +960,33 @@ class AntigravityCatalog implements SessionCatalog, MovesSessions {
   ///     - Field 1 (string): title
   ///     - Field 3 (len-delimited): google.protobuf.Timestamp (field 1: seconds)
   ///     - Field 9 (len-delimited): Workspace message (field 1: workspaceUri)
+  static (Map<String, _SummaryProtoEntry>, _ProtoSummaryCache?)
+  _readSummaryProtoCached(File file, _ProtoSummaryCache? prior) {
+    final FileStat stat;
+    try {
+      stat = file.statSync();
+    } on Object {
+      return (const {}, null);
+    }
+    if (stat.type == FileSystemEntityType.notFound) {
+      return (const {}, null);
+    }
+    final size = stat.size;
+    final modifiedUs = stat.modified.microsecondsSinceEpoch;
+    if (prior != null && prior.size == size && prior.modifiedUs == modifiedUs) {
+      return (prior.entries, prior);
+    }
+    final entries = _readSummaryProto(file);
+    return (
+      entries,
+      _ProtoSummaryCache(
+        size: size,
+        modifiedUs: modifiedUs,
+        entries: entries,
+      ),
+    );
+  }
+
   static Map<String, _SummaryProtoEntry> _readSummaryProto(File file) {
     if (!file.existsSync()) return const {};
     Uint8List bytes;
@@ -858,7 +1011,7 @@ class AntigravityCatalog implements SessionCatalog, MovesSessions {
     String? id;
     String? title;
     DateTime? updatedAt;
-    String? cwd;
+    final candidateCwds = <String>[];
 
     for (final field in _readProtoFields(bytes, 0, bytes.length)) {
       if (field.fieldNumber == 1 && field.bytes != null) {
@@ -884,11 +1037,8 @@ class AntigravityCatalog implements SessionCatalog, MovesSessions {
                     .decode(wsField.bytes!, allowMalformed: true)
                     .trim();
                 final parsed = _workspaceUriToPath(uri);
-                if (parsed != null &&
-                    parsed.isNotEmpty &&
-                    (cwd == null ||
-                        (!_safeDirExists(cwd) && _safeDirExists(parsed)))) {
-                  cwd = parsed;
+                if (parsed != null && parsed.isNotEmpty) {
+                  candidateCwds.add(parsed);
                 }
               }
             }
@@ -901,7 +1051,7 @@ class AntigravityCatalog implements SessionCatalog, MovesSessions {
       id: id,
       title: title,
       updatedAt: updatedAt,
-      cwd: cwd,
+      candidateCwds: candidateCwds,
     );
   }
 
@@ -986,11 +1136,67 @@ class _SummaryProtoEntry {
     required this.id,
     this.title,
     this.updatedAt,
-    this.cwd,
+    this.candidateCwds = const [],
   });
 
   final String id;
   final String? title;
   final DateTime? updatedAt;
-  final String? cwd;
+  final List<String> candidateCwds;
+}
+
+class _ProtoSummaryCache {
+  const _ProtoSummaryCache({
+    required this.size,
+    required this.modifiedUs,
+    required this.entries,
+  });
+
+  final int size;
+  final int modifiedUs;
+  final Map<String, _SummaryProtoEntry> entries;
+}
+
+class _BrainSummaryCache {
+  const _BrainSummaryCache({
+    required this.transcriptSize,
+    required this.transcriptModifiedUs,
+    required this.metaSize,
+    required this.metaModifiedUs,
+    required this.title,
+    required this.metaCwd,
+    required this.transcriptCwd,
+    required this.updatedAtUs,
+    required this.skipUnsynced,
+  });
+
+  final int transcriptSize;
+  final int transcriptModifiedUs;
+  final int metaSize;
+  final int metaModifiedUs;
+  final String? title;
+  final String? metaCwd;
+  final String? transcriptCwd;
+  final int? updatedAtUs;
+  final bool skipUnsynced;
+}
+
+class _JsonlKernelCache {
+  const _JsonlKernelCache({
+    required this.size,
+    required this.modifiedUs,
+    required this.kernelId,
+  });
+
+  final int size;
+  final int modifiedUs;
+  final String? kernelId;
+}
+
+class _AntigravityCatalogCache {
+  _AntigravityCatalogCache({this.pb});
+
+  final _ProtoSummaryCache? pb;
+  final Map<String, _BrainSummaryCache> brain = {};
+  final Map<String, _JsonlKernelCache> jsonlKernel = {};
 }

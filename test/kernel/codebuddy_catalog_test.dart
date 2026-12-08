@@ -405,5 +405,61 @@ void main() {
       expect(File(path).existsSync(), isFalse);
       expect(siblingDir.existsSync(), isFalse);
     });
+
+    test(
+      'projects() updates stat cache on file changes, coalesces concurrent scans, and prunes deletions',
+      () async {
+        const sid = '01a215ae-0000-7000-8000-000000000101';
+        final path = nativeSessionPath(sid);
+        writeFile(
+          path,
+          jsonEncode({
+            'id': 'u1',
+            'timestamp': 1795660300000,
+            'type': 'message',
+            'role': 'user',
+            'content': [
+              {'type': 'input_text', 'text': '初始 CodeBuddy 标题'},
+            ],
+            'sessionId': sid,
+            'cwd': projectDir,
+          }),
+        );
+        final file = File(path);
+
+        final catalog = makeCatalog();
+        final first = await catalog.projects();
+        expect(first.single.sessions.single.title, '初始 CodeBuddy 标题');
+
+        final concurrent = await Future.wait([
+          catalog.projects(),
+          catalog.projects(),
+        ]);
+        expect(concurrent[0].single.sessions.single.id, sid);
+        expect(concurrent[1].single.sessions.single.id, sid);
+
+        final nextTime = DateTime.now().add(const Duration(seconds: 2));
+        file.writeAsStringSync(
+          '${jsonEncode({
+            'id': 'u1',
+            'timestamp': 1795660300000,
+            'type': 'message',
+            'role': 'user',
+            'content': [
+              {'type': 'input_text', 'text': '更新 CodeBuddy 标题'},
+            ],
+            'sessionId': sid,
+            'cwd': projectDir,
+          })}\n',
+        );
+        file.setLastModifiedSync(nextTime);
+
+        final refreshed = await catalog.projects();
+        expect(refreshed.single.sessions.single.title, '更新 CodeBuddy 标题');
+
+        file.deleteSync();
+        expect(await catalog.projects(), isEmpty);
+      },
+    );
   });
 }

@@ -391,23 +391,18 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     notifyListeners();
     unawaited(icons.load());
     await (_restoring = _restore());
+    final results = await Future.wait([
+      for (final kernel in kernels) _loadCatalogRecords(kernel),
+    ]);
     var complete = true;
     final listed = <String>{};
-    for (final kernel in kernels) {
-      final catalog = kernel.catalog;
-      if (catalog == null) continue;
-      List<ProjectRecord> records;
-      try {
-        records = await catalog.projects();
-      } on Object {
-        records = const [];
-        complete = false;
-      }
-      for (final record in records) {
+    for (final entry in results) {
+      if (!entry.ok) complete = false;
+      for (final record in entry.records) {
         listed.add(record.path);
         final project = _project(record.path);
         for (final session in record.sessions) {
-          _addKept(kernel, project, session);
+          _addKept(entry.kernel, project, session);
         }
       }
     }
@@ -457,6 +452,19 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
 
   Future<void>? _refreshing;
 
+  Future<({KernelDescriptor kernel, List<ProjectRecord> records, bool ok})>
+  _loadCatalogRecords(KernelDescriptor kernel) async {
+    final catalog = kernel.catalog;
+    if (catalog == null) {
+      return (kernel: kernel, records: const <ProjectRecord>[], ok: true);
+    }
+    try {
+      return (kernel: kernel, records: await catalog.projects(), ok: true);
+    } on Object {
+      return (kernel: kernel, records: const <ProjectRecord>[], ok: false);
+    }
+  }
+
   /// Picks up sessions the kernels kept since [load] (e.g. ones started in
   /// a terminal). What is listed stays as it is, except one talked in
   /// elsewhere while idle: it is read anew right away (see [reload]).
@@ -467,14 +475,11 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     if (_loading) return;
     final before = _threads.length;
     var goneOn = false;
-    for (final kernel in kernels) {
-      final List<ProjectRecord> records;
-      try {
-        records = await kernel.catalog?.projects() ?? const [];
-      } on Object {
-        continue;
-      }
-      for (final record in records) {
+    final results = await Future.wait([
+      for (final kernel in kernels) _loadCatalogRecords(kernel),
+    ]);
+    for (final entry in results) {
+      for (final record in entry.records) {
         final known = _projects.any((project) => project.path == record.path);
         final project = _project(record.path);
         if (!known) {
@@ -485,7 +490,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
         }
         for (final session in record.sessions) {
           if (_noteGoneOn(session)) goneOn = true;
-          _addKept(kernel, project, session);
+          _addKept(entry.kernel, project, session);
         }
       }
     }
